@@ -14,9 +14,11 @@ import stat
 import struct
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 import workspace_policy as policy
+import workspace_scope as scope
 from workspace_record import (
     GenerationConflict,
     committed_generation,
@@ -27,11 +29,34 @@ from workspace_record import (
 
 PACKET_LIMIT = 16384
 DISCONNECTED = select.POLLRDHUP | select.POLLHUP | select.POLLERR
+ERROR_REASONS = {
+    "denied": "unapproved",
+    "conflict": "conflict",
+    "invalid": "invalid",
+    "storage outcome unavailable": "lost",
+}
+
+
+@dataclass(frozen=True)
+class ScopeConfig:
+    """Launcher-assigned workspace identity and operation grant."""
+
+    workspace: str
+    operation: str
+    ttl_ns: int
+    uses: int = 1
+    prefix: bool = False
 
 
 def now_ns():
     """Use a clock that includes system suspend."""
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+
+
+def stop_on_interrupt(signum, frame):
+    """Ignore duplicate SIGINT while unwinding and request a clean stop."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise KeyboardInterrupt
 
 
 def peer_uid(conn):
@@ -51,6 +76,21 @@ def connected(conn):
     poller = select.poll()
     poller.register(conn, DISCONNECTED)
     return not poller.poll(0)
+
+
+def proposal_fields(msg):
+    """Translate one JSON proposal into host facts without applying policy."""
+    operation = msg["operation"]
+    if not isinstance(operation, str):
+        raise TypeError("expected operation ID")
+    expected = msg["expected"]
+    if type(expected) is not int:
+        raise TypeError("expected integer generation")
+    encoded = msg["contents"]
+    if not isinstance(encoded, str):
+        raise TypeError("expected hex contents")
+    payload_hex = bytes.fromhex(encoded).hex().encode("ascii")
+    return operation, policy.encode_operation(operation), expected, payload_hex
 
 
 class PeerRegistry:
@@ -84,51 +124,69 @@ class PeerRegistry:
         return self.is_open(policy.ws_owner()), self.is_open(policy.ws_approver())
 
     def disconnect(self, conn):
-        """Remove one peer and let Briev withdraw any authority bound to it."""
+        """Remove one peer and return whether Briev withdrew bound authority."""
         connection_id = self.by_conn.pop(id(conn), 0)
-        if connection_id:
-            self.connections.pop(connection_id, None)
-            policy.ws_disconnect(connection_id)
+        if not connection_id:
+            return 0
+        self.connections.pop(connection_id, None)
+        return policy.ws_disconnect(connection_id)
 
 
 class Broker:
     """Adapt Unix peers and SQLite to the compiled Briev authorization policy."""
 
-    def __init__(self, database):
+    def __init__(self, database, scope_config=None, audit=None):
         """Start with no pending request or grant, regardless of past receipts."""
         self.database = database
         self.peers = PeerRegistry()
+        self.scope_config = scope_config
+        self.workspace = None if scope_config is None else scope_config.workspace
+        self.audit = audit
         policy.ws_reset()
+        scope.reset()
+        if scope_config is not None:
+            issued = now_ns()
+            deadline = scope.issue(
+                scope_config.workspace, scope_config.operation, issued,
+                scope_config.ttl_ns,
+                scope.ScopeOptions(scope_config.uses, int(scope_config.prefix)),
+            )
+            if deadline <= 0:
+                raise ValueError("invalid launcher scope")
+            if not write_audit(self, "grant", "allowed", issued,
+                               {"operation": scope_config.operation}):
+                raise PermissionError("audit unavailable")
 
     def observe(self, now):
-        """Let Briev expire authority or clear it on a disconnected endpoint."""
+        """Expire scope and workspace authority from current host facts."""
+        if self.scope_config is not None and scope.observe(now) == 1:
+            write_audit(self, "expire", "denied", now,
+                        {"operation": self.scope_config.operation,
+                         "reason": "expired"})
         owner_open, approver_open = self.peers.open_flags()
         policy.ws_observe(now, owner_open, approver_open)
 
     def disconnect(self, conn):
         """Withdraw authority bound to a connection when its endpoint closes."""
-        self.peers.disconnect(conn)
+        if self.peers.disconnect(conn) == 1:
+            write_audit(self, "disconnect", "recorded", now_ns(),
+                        {"reason": "disconnected"})
 
     def propose(self, conn, msg, now):
         """Hold exactly one validated write for operator inspection."""
         owner = self.peers.conn_id(conn)
         if owner == 0:
             raise PermissionError("connection is not attached")
-        operation = msg["operation"]
-        if not isinstance(operation, str):
-            raise TypeError("expected operation ID")
-        expected = msg["expected"]
-        if type(expected) is not int:
-            raise TypeError("expected integer generation")
-        encoded = msg["contents"]
-        if not isinstance(encoded, str):
-            raise TypeError("expected hex contents")
-        payload_hex = bytes.fromhex(encoded).hex().encode("ascii")
-        number = policy.ws_propose(
-            now, owner, policy.encode_operation(operation), expected, payload_hex
-        )
+        operation, operation_hex, expected, payload_hex = proposal_fields(msg)
+        if not scope_check_allowed(self, operation_hex, now):
+            raise PermissionError("operation outside launcher scope")
+        number = policy.ws_propose(now, owner, operation_hex, expected, payload_hex)
         if number <= 0:
             raise ValueError("another request is pending or invalid request")
+        if not write_audit(self, "propose", "recorded", now,
+                           {"request_id": number, "operation": operation}):
+            policy.ws_revoke(number, now)
+            raise PermissionError("audit unavailable")
         return {"request": number}
 
     def status(self, conn, msg, now):
@@ -149,20 +207,20 @@ class Broker:
         return {"generation": generation, "contents": contents.hex()}
 
     def commit_admit(self):
-        """Recheck armed authority immediately from current host facts."""
+        """Recheck armed workspace and scope authority from current facts."""
+        now = now_ns()
+        if not scope_still_live(self, policy.ws_operation(), now):
+            policy.ws_commit_end()
+            return False
         owner_open, approver_open = self.peers.open_flags()
-        return policy.ws_commit_check(now_ns(), owner_open, approver_open) == 1
+        return policy.ws_commit_check(now, owner_open, approver_open) == 1
 
     def commit(self, conn, msg, now):
         """Consume the exact approved request and return the durable generation."""
         owner = self.peers.conn_id(conn)
         number = msg["request"]
-        if owner == 0 or type(number) is not int:
-            raise PermissionError("no matching request")
-        owner_open, approver_open = self.peers.open_flags()
-        if policy.ws_commit_begin(owner, number, now, owner_open, approver_open) != 1:
-            raise PermissionError("request is unapproved, expired or disconnected")
-        operation = policy.decode_operation(policy.ws_operation())
+        operation_hex = authorize_commit(self, owner, number, now)
+        operation = policy.decode_operation(operation_hex)
         contents = policy.decode_payload(policy.ws_payload())
         expected = policy.ws_expected()
         try:
@@ -171,13 +229,21 @@ class Broker:
             )
         finally:
             policy.ws_commit_end()
+        if not write_audit(self, "commit", "recorded", now,
+                           {"request_id": number, "operation": operation}):
+            raise sqlite3.OperationalError("audit unavailable after commit")
         return {"generation": generation}
 
     def operator(self, conn, msg, now):
         """Display, approve or withdraw an exact proposal, or recover a receipt."""
         command = msg["command"]
         if command == "receipt":
-            return {"generation": committed_generation(self.database, msg["operation"])}
+            operation = msg["operation"]
+            generation = committed_generation(self.database, operation)
+            if generation is not None:
+                write_audit(self, "recover", "recovered", now,
+                            {"operation": operation})
+            return {"generation": generation}
         if command == "inspect":
             return self.inspect()
         return self.decide(conn, command, msg["request"], now)
@@ -185,19 +251,26 @@ class Broker:
     def inspect(self):
         """Project the Briev-owned pending or approved request to the operator."""
         if policy.ws_phase() == 0:
-            return {"request": None}
-        return {
-            "request": policy.ws_request(),
-            "operation": policy.decode_operation(policy.ws_operation()),
-            "expected": policy.ws_expected(),
-            "contents": policy.ws_payload().decode("ascii"),
-            "deadline_ns": policy.ws_inspect_deadline(),
-        }
+            result = {"request": None}
+        else:
+            result = {
+                "request": policy.ws_request(),
+                "operation": policy.decode_operation(policy.ws_operation()),
+                "expected": policy.ws_expected(),
+                "contents": policy.ws_payload().decode("ascii"),
+                "deadline_ns": policy.ws_inspect_deadline(),
+            }
+        result.update(scope_view(self.scope_config))
+        return result
 
     def withdraw(self, number, now):
         """Withdraw the exact pending or approved request through Briev policy."""
+        operation = policy.decode_operation(policy.ws_operation())
         if policy.ws_revoke(number, now) != 1:
             raise PermissionError("no matching request")
+        if not write_audit(self, "revoke", "allowed", now,
+                           {"request_id": number, "operation": operation}):
+            raise sqlite3.OperationalError("audit unavailable after revocation")
         return {}
 
     def approve_operator(self, conn, number, now):
@@ -206,9 +279,14 @@ class Broker:
         if operator == 0:
             raise PermissionError("approval unavailable")
         owner_open, _ = self.peers.open_flags()
+        operation = policy.decode_operation(policy.ws_operation())
         deadline = policy.ws_approve(operator, number, now, owner_open)
         if deadline <= 0:
             raise PermissionError("approval unavailable")
+        if not write_audit(self, "approve", "allowed", now,
+                           {"request_id": number, "operation": operation}):
+            policy.ws_revoke(number, now)
+            raise PermissionError("audit unavailable")
         return {"deadline_ns": deadline}
 
     def decide(self, conn, command, number, now):
@@ -222,26 +300,146 @@ class Broker:
         raise PermissionError("approval unavailable")
 
 
+def write_audit(broker, event, decision, now, fields=None):
+    """Record one audit event; return False when a configured sink fails."""
+    if broker.audit is None:
+        return True
+    record = {"timestamp_ns": now, "event": event, "decision": decision}
+    if broker.workspace is not None:
+        record["workspace_id"] = broker.workspace
+    if fields is not None:
+        record.update(fields)
+    if "request_id" in record and record["request_id"] is not None:
+        record["request_id"] = str(record["request_id"])
+    try:
+        broker.audit.append(record)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def scope_view(config):
+    """Project launcher scope facts for the trusted operator reply."""
+    if config is None:
+        return {}
+    return {
+        "workspace": config.workspace,
+        "scope_operation": config.operation,
+        "scope_prefix": bool(config.prefix),
+        "scope_active": bool(scope.active()),
+        "scope_remaining": scope.remaining(),
+        "scope_deadline_ns": scope.deadline(),
+    }
+
+
+def audit_error(broker, msg, error, now):
+    """Record a denied/failed request without exposing payload contents."""
+    if broker.audit is None:
+        return
+    request_id = msg.get("request") if isinstance(msg, dict) else None
+    operation = msg.get("operation") if isinstance(msg, dict) else None
+    if type(request_id) is not int:
+        request_id = None
+    if not isinstance(operation, str):
+        operation = None
+    fields = {"reason": ERROR_REASONS.get(error, "invalid")}
+    if request_id is not None:
+        fields["request_id"] = request_id
+    if operation is not None:
+        fields["operation"] = operation
+    write_audit(broker, "deny", "denied", now, fields)
+
+
+def scope_options_present(args):
+    """Report whether the caller supplied non-default scope tuning flags."""
+    return bool(args.scope_prefix or args.scope_uses != 1 or args.scope_ttl != 60)
+
+
+def scope_ttl_ns(seconds):
+    """Translate a bounded CLI TTL in seconds into a signed 64-bit duration."""
+    if seconds <= 0 or seconds > (2**63 - 1) // 1_000_000_000:
+        raise ValueError("scope ttl out of range")
+    return seconds * 1_000_000_000
+
+
+def scope_config_from_args(args):
+    """Build one launcher scope from operator-supplied CLI options."""
+    if args.workspace is None and args.allow_operation is None:
+        if scope_options_present(args):
+            raise ValueError("scope options require --workspace and --allow-operation")
+        return None
+    if args.workspace is None or args.allow_operation is None:
+        raise ValueError("--workspace and --allow-operation are required together")
+    return ScopeConfig(
+        args.workspace, args.allow_operation, scope_ttl_ns(args.scope_ttl),
+        args.scope_uses, args.scope_prefix,
+    )
+
+
+def scope_check_allowed(broker, operation_hex, now):
+    """Allow only operations admitted by the configured launcher scope."""
+    if broker.scope_config is None:
+        return True
+    return scope.check_hex(operation_hex, now) == 1
+
+
+def scope_reserve(broker, operation_hex, now):
+    """Reserve one use from the configured launcher scope at commit arming."""
+    if broker.scope_config is None:
+        return True
+    return scope.consume_hex(operation_hex, now) == 1
+
+
+def scope_still_live(broker, operation_hex, now):
+    """Recheck scope operation and deadline without requiring another use."""
+    if broker.scope_config is None:
+        return True
+    return scope.check_live_hex(operation_hex, now) == 1
+
+
+def authorize_commit(broker, owner, number, now):
+    """Consume scope and arm the one-shot Briev commit for one exact request."""
+    if owner == 0 or type(number) is not int:
+        raise PermissionError("no matching request")
+    owner_open, approver_open = broker.peers.open_flags()
+    operation_hex = policy.ws_operation()
+    if not scope_check_allowed(broker, operation_hex, now):
+        raise PermissionError("operation outside launcher scope")
+    if policy.ws_commit_begin(owner, number, now, owner_open, approver_open) != 1:
+        raise PermissionError("request is unapproved, expired or disconnected")
+    if not scope_reserve(broker, operation_hex, now):
+        policy.ws_commit_end()
+        raise PermissionError("launcher scope closed")
+    return operation_hex
+
+
 def dispatch(broker, conn, role, packet):
     """Apply only the commands available on the authenticated endpoint."""
+    msg = {}
+    now = now_ns()
     try:
         if len(packet) > PACKET_LIMIT:
             raise ValueError("request too large")
         msg = json.loads(packet)
-        now = now_ns()
         broker.observe(now)
         if role == "operator":
-            return broker.operator(conn, msg, now)
-        return client_command(broker, conn, msg, now)
+            result = broker.operator(conn, msg, now)
+        else:
+            result = client_command(broker, conn, msg, now)
     except PermissionError:
-        return {"error": "denied"}
+        result = {"error": "denied"}
     except GenerationConflict:
-        return {"error": "conflict"}
+        result = {"error": "conflict"}
     except (ValueError, KeyError, TypeError, RecursionError):
-        return {"error": "invalid"}
+        result = {"error": "invalid"}
     except sqlite3.Error:
-        return {"error": "storage outcome unavailable"}
-    return {"error": "denied"}
+        result = {"error": "storage outcome unavailable"}
+    else:
+        if isinstance(result, dict) and "error" in result:
+            audit_error(broker, msg, result["error"], now)
+        return result
+    audit_error(broker, msg, result["error"], now)
+    return result
 
 
 def client_command(broker, conn, msg, now):
@@ -327,16 +525,20 @@ def process_ready(selector, broker):
             accept_peer(selector, broker, key.fileobj, role, uid)
 
 
-def serve(directory, client_uid):
+def serve(directory, client_uid, scope_config=None, audit_path=None):
     """Run one broker under the local operator account."""
     database = state_database(directory, client_uid)
+    audit = None
+    if audit_path is not None:
+        from workspace_audit import AuditLog
+        audit = AuditLog(audit_path)
     owner = os.geteuid()
     with ExitStack() as stack:
         selector = stack.enter_context(selectors.DefaultSelector())
         listener(stack, selector, directory, "operator", owner)
         listener(stack, selector, directory, "client", client_uid)
         initialize(database)
-        broker = Broker(database)
+        broker = Broker(database, scope_config, audit)
         while True:
             process_ready(selector, broker)
 
@@ -361,13 +563,21 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--client-uid", type=int)
     mode.add_argument("--operator", action="store_true")
+    parser.add_argument("--workspace")
+    parser.add_argument("--allow-operation")
+    parser.add_argument("--scope-prefix", action="store_true")
+    parser.add_argument("--scope-uses", type=int, default=1)
+    parser.add_argument("--scope-ttl", type=int, default=60)
+    parser.add_argument("--audit-log", type=Path)
     args = parser.parse_args()
+    signal.signal(signal.SIGINT, stop_on_interrupt)
     try:
         directory = args.directory.resolve(strict=True)
         if args.operator:
             operator_console(directory)
         else:
-            serve(directory, args.client_uid)
+            serve(directory, args.client_uid, scope_config_from_args(args),
+                  args.audit_log)
     except (EOFError, KeyboardInterrupt):
         # A second interrupt during interpreter shutdown must not turn a
         # clean stop into a failed process exit.

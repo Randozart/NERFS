@@ -28,7 +28,9 @@ compiled Briev workspace policy and the `_ctypes`/libffi runtime needed to
 load it from the Python adapters.
 The test checks dirty close, operator denial, expiry, approval, a stale generation
 and the committed bytes after remount. The host needs Python with SQLite
-and standard Linux utilities including setpriv and GNU tar.
+and standard Linux utilities including setpriv and GNU tar. The guest also
+checks launcher-assigned broker scope, audit JSONL output and the
+repeated-interrupt broker shutdown path.
 
 The writable test also stops the broker with a proposal pending. It
 requires the writer to receive EIO and checks after restart that the prior

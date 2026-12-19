@@ -31,6 +31,27 @@ source hand-formatted with its SPDX header and intent comments;
 [Briev #325](https://github.com/Randozart/briev-lang/issues/325) tracks
 `brievc fmt` removing comments.
 
+## Additional policy libraries
+
+`make test` builds and verifies three companion policy libraries:
+
+- [scope.bv](scope.bv) → `scope.so`: launcher-assigned workspace/operation
+  scope, exact-or-prefix matching, use budget, strict deadline and revocation.
+  All exports take the `__briev_init_state()` pointer; five local numeric
+  contracts are proven.
+- [nodes.bv](nodes.bv) → `nodes.so`: multi-node name and payload validation,
+  canonical request keys, replay decisions and generation transitions. All
+  exports are pure; four local numeric contracts are proven.
+- [audit.bv](audit.bv) → `audit.so`: fixed event/decision/reason vocabularies
+  and strict bounded UTF-8-hex field validation. All exports are pure; three
+  local numeric contracts are proven.
+
+Their Python adapters are `workspace_scope.py`, `workspace_nodes.py` and
+`workspace_audit.py`; the installed copies sit beside the corresponding
+`libnerfs-*.so` files. String validation, CStr/hex boundary conversion and
+stateful scope transitions remain outside the verifier's word model and are
+covered by their compiled C-ABI tests and the broker/VM smokes.
+
 ## Build and run
 
 For `make test`, also install pkg-config, a C compiler, llvm-extract, Clang and libfuse3 development headers. Use the Briev source checkout with its matching release compiler and standard library. The Makefile defaults to a sibling `../briev-lang` and the writable build directory `/scratch/briev-builds/nerfs`. Override `BRIEV_ROOT`, `BRIEVC` or `BUILD_DIR` as needed. Run from the NERFS root. If the release compiler reports stale sources, rebuild it or select a current debug build with `export BRIEVC=../briev-lang/target/debug/brievc` before running both Make targets. Check the compiler freshness message before relying on its proof report.

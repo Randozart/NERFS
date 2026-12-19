@@ -51,10 +51,14 @@ stage_workspace() {
     copy_runtime "$(command -v dd)" dd
     copy_runtime "$binaries/nerfs-workspace-mount" nerfs-workspace-mount
     install -m4755 "$(command -v fusermount3)" "$root/usr/bin/fusermount3"
-    for module in workspace_policy.py workspace_broker.py workspace_record.py; do
+    for module in workspace_policy.py workspace_scope.py workspace_broker.py workspace_client.py workspace_record.py workspace_audit.py; do
         install -m644 "$binaries/../libexec/nerfs/$module" "$root/usr/bin/$module"
     done
-    install -m755 "$binaries/../libexec/nerfs/libnerfs-workspace.so" "$root/usr/bin/libnerfs-workspace.so"
+    chmod 755 "$root/usr/bin/workspace_client.py"
+    ln -s workspace_client.py "$root/usr/bin/nerfs-client"
+    for library in workspace scope audit; do
+        install -m755 "$binaries/../libexec/nerfs/libnerfs-$library.so" "$root/usr/bin/libnerfs-$library.so"
+    done
     ln -s workspace_broker.py "$root/usr/bin/nerfs-broker"
     chmod 755 "$root/usr/bin/workspace_broker.py"
     install -m644 fuse/smoke_record_mount.py fuse/smoke_broker.py "$root/usr/bin/"

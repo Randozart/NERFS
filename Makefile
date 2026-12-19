@@ -3,11 +3,11 @@ BRIEV_ROOT ?= ../briev-lang
 BRIEVC ?= $(BRIEV_ROOT)/target/release/brievc
 BUILD_DIR ?= /scratch/briev-builds/nerfs
 
-.PHONY: demo test briev workspace-lib
+.PHONY: demo test briev workspace-lib scope-lib nodes-lib audit-lib
 demo:
 	python3 -B -m absinthe
-test: workspace-lib
-	NERFS_WORKSPACE_LIB="$(BUILD_DIR)/workspace.so" python3 -B -m unittest -v
+test: workspace-lib scope-lib nodes-lib audit-lib
+	NERFS_WORKSPACE_LIB="$(BUILD_DIR)/workspace.so" NERFS_SCOPE_LIB="$(BUILD_DIR)/scope.so" NERFS_NODES_LIB="$(BUILD_DIR)/nodes.so" NERFS_AUDIT_LIB="$(BUILD_DIR)/audit.so" python3 -B -m unittest -v
 
 briev:
 	"$(BRIEVC)" build briev/session.bv --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies
@@ -15,6 +15,18 @@ briev:
 workspace-lib: briev
 	mkdir -p "$(BUILD_DIR)"
 	@out=$$("$(BRIEVC)" build briev/workspace.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (5 own)'
+
+scope-lib: briev
+	mkdir -p "$(BUILD_DIR)"
+	@out=$$("$(BRIEVC)" build briev/scope.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (5 own)'
+
+nodes-lib: briev
+	mkdir -p "$(BUILD_DIR)"
+	@out=$$("$(BRIEVC)" build briev/nodes.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (4 own)'
+
+audit-lib: briev
+	mkdir -p "$(BUILD_DIR)"
+	@out=$$("$(BRIEVC)" build briev/audit.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (3 own)'
 
 PREFIX ?= /usr/local
 FUSE_CFLAGS = $(shell pkg-config --cflags fuse3)
@@ -39,7 +51,7 @@ workspace-mount:
 	pkg-config --exists fuse3 json-c
 	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/workspace.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-workspace-mount"
 
-install: mirror workspace-mount workspace-lib
+install: mirror workspace-mount workspace-lib scope-lib nodes-lib audit-lib
 	install -Dm755 "$(BUILD_DIR)/nerfs-workspace-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-mirror" "$(DESTDIR)$(PREFIX)/bin/nerfs-mirror"
 	install -Dm755 "$(BUILD_DIR)/session" "$(DESTDIR)$(PREFIX)/bin/nerfs-trace"
@@ -54,10 +66,18 @@ install: mirror workspace-mount workspace-lib
 	ln -sfnT ../libexec/nerfs/workspace_console.py "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace"
 	install -Dm755 workspace_broker.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_broker.py"
 	install -Dm644 workspace_policy.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_policy.py"
+	install -Dm644 workspace_scope.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_scope.py"
+	install -Dm644 workspace_nodes.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_nodes.py"
+	install -Dm644 workspace_audit.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_audit.py"
 	install -Dm755 "$(BUILD_DIR)/workspace.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-workspace.so"
+	install -Dm755 "$(BUILD_DIR)/scope.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-scope.so"
+	install -Dm755 "$(BUILD_DIR)/nodes.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-nodes.so"
+	install -Dm755 "$(BUILD_DIR)/audit.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-audit.so"
 	ln -sfnT ../libexec/nerfs/workspace_broker.py "$(DESTDIR)$(PREFIX)/bin/nerfs-broker"
 	install -Dm755 workspace_client.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_client.py"
 	ln -sfnT ../libexec/nerfs/workspace_client.py "$(DESTDIR)$(PREFIX)/bin/nerfs-client"
+	install -Dm755 workspace_nodes_console.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_nodes_console.py"
+	ln -sfnT ../libexec/nerfs/workspace_nodes_console.py "$(DESTDIR)$(PREFIX)/bin/nerfs-nodes"
 
 # Stage the normal install and exercise it using disposable mounts.
 smoke-install:
@@ -69,4 +89,5 @@ smoke-install:
 		python3 -B fuse/smoke.py "$$stage$(PREFIX)/bin/nerfs-mirror" "$$mode"; \
 	done; \
 	python3 -B fuse/smoke_session.py "$$stage$(PREFIX)/bin"; \
-	python3 -B fuse/smoke_workspace.py "$$stage$(PREFIX)/bin/nerfs-workspace"
+	python3 -B fuse/smoke_workspace.py "$$stage$(PREFIX)/bin/nerfs-workspace"; \
+	python3 -B fuse/smoke_nodes.py "$$stage$(PREFIX)/bin/nerfs-nodes"

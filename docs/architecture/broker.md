@@ -63,11 +63,45 @@ unclean exit, the operator must confirm the old broker is gone before
 removing leftover socket files. The private database remains in place.
 Restart begins with no approvals.
 
-This milestone exercises local UID separation and a Briev-owned
-authorization/record-policy core for one synthetic record. The remaining
-production boundaries include launcher-assigned workspace origin,
+This milestone exercises local UID separation, launcher-assigned scope,
+durable audit records and a Briev-owned authorization/record-policy core for
+one synthetic record. The remaining production boundaries include binding
+that scope to an isolated OS session with cryptographic origin evidence,
 device-bound identity, independent recovery and an operator surface outside
 the untrusted guest.
+
+
+## Launcher-assigned scope and audit
+
+An operator or launcher can bind the broker to one workspace identity and
+operation scope at startup:
+
+```sh
+nerfs-broker /path/to/state --client-uid 100001 \
+    --workspace ws-1 --allow-operation rec: --scope-prefix \
+    --scope-uses 3 --scope-ttl 300 --audit-log /path/to/audit.jsonl
+```
+
+[briev/scope.bv](../../briev/scope.bv) enforces the exact operation or exact
+prefix, strict deadline and bounded use count. The client protocol carries no
+workspace or scope field, so a client cannot assert or widen the launcher's
+grant. The scope is one cell for the broker lifetime; restart requires the
+launcher to issue a fresh scope. A use is reserved when a commit is armed,
+the operation/deadline are rechecked in the transaction admission callback,
+and a use is not refunded if SQLite later reports a conflict; this keeps the
+grant fail-closed. Operator `inspect` includes the workspace, scope operation,
+prefix mode, active flag, remaining uses and scope deadline.
+
+With `--audit-log`, the broker writes canonical JSON Lines through
+[workspace_audit.py](../../workspace_audit.py): owner-only mode 0600,
+`O_APPEND`, `flock`, per-record `fsync` and explicit incomplete-tail handling.
+Records carry timestamps, event, decision, request/workspace/operation
+identifiers and a controlled reason vocabulary; payload contents and secret-like
+fields are rejected. When auditing is enabled, audit failure rolls back a
+proposal or approval; a commit reports an unknown storage outcome because the
+record may already be durable; a withdrawal remains effective and also
+reports an unavailable outcome. The unscoped mode stays available for the
+existing lab smoke tests; the scoped mode is the protected path.
 
 ## Repeat the separate-UID test
 

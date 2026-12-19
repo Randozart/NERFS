@@ -29,6 +29,15 @@ CLOCK_BOOTTIME readings, JSON adaptation and SQLite transactions. The
 numeric boundary contracts are verified; string scans and stateful C ABI
 exports are exercised through the compiled-library and VM tests.
 
+Three companion Briev policy modules are now built alongside it:
+[briev/scope.bv](../../briev/scope.bv) owns the launcher-assigned workspace
+and operation scope, use budget and strict deadline;
+[briev/nodes.bv](../../briev/nodes.bv) owns multi-node name/payload rules,
+canonical request keys, replay decisions and generation transitions; and
+[briev/audit.bv](../../briev/audit.bv) owns the audit vocabulary and strict
+UTF-8 field validation. The Python hosts continue to own Unix sockets,
+SQLite transactions, clocks and the FUSE interface.
+
 ### Filesystem milestones
 
 | Milestone | Acceptance |
@@ -39,6 +48,8 @@ exports are exercised through the compiled-library and VM tests.
 | [Local workspace broker](broker.md) | Verify distinct Linux peer identities, one-shot approval, expiry, disconnect and durable receipts. |
 | Isolated lab workspace | Exercise launcher, origin binding and scoped authorization in a disposable Linux VM with synthetic fixtures. Verify the trusted operator path and independent recovery. |
 | [Persistent storage](writes.md) | Verify a fixed synthetic record replacement through commit, cancellation and lost-reply recovery. |
+| Scoped broker authorization | Verify launcher-assigned workspace/operation scope, use exhaustion, expiry, audit records and fail-closed operator inspection in a separate-UID run and disposable VM. |
+| Multi-node synthetic store | Verify create, replace, append, truncate, rename and delete with per-node generations, durable receipts and `nerfs-nodes`. |
 
 One Python process reads lines, updates a session and prints strings. The labels L0, L1 and L2 describe rooms in that process. The only separation between rooms is the program's control flow.
 

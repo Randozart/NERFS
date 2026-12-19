@@ -64,6 +64,49 @@ database and receipt access. The console uses the local account's
 authority. The broker design still requires a trusted operator surface,
 launcher-assigned origin and isolation from the untrusted workspace.
 
+
+## Multi-node synthetic store
+
+The standalone `nerfs-nodes` command extends the lab beyond `/record` to a
+small multi-node store. [briev/nodes.bv](../../briev/nodes.bv) owns node-name
+and payload validation, canonical request-key construction, exact replay
+detection and generation-transition decisions. Python's
+[workspace_nodes.py](../../workspace_nodes.py) owns only SQLite transactions,
+byte concatenation/zero-fill and receipt persistence.
+
+```sh
+work=$(mktemp -d)
+printf 'alpha' > "$work/input"
+nerfs-nodes "$work/nodes.sqlite" init
+nerfs-nodes "$work/nodes.sqlite" create create-alpha alpha "$work/input"
+nerfs-nodes "$work/nodes.sqlite" replace replace-alpha alpha 1 "$work/input"
+nerfs-nodes "$work/nodes.sqlite" append append-alpha alpha 2 "$work/input"
+nerfs-nodes "$work/nodes.sqlite" rename rename-alpha alpha 3 beta
+nerfs-nodes "$work/nodes.sqlite" list
+nerfs-nodes "$work/nodes.sqlite" cat beta
+nerfs-nodes "$work/nodes.sqlite" delete delete-beta beta 4
+nerfs-nodes "$work/nodes.sqlite" receipt append-alpha
+```
+
+| Operation | Expected generation | Result |
+| --- | --- | --- |
+| `create` | `0`, node absent | generation `1` |
+| `replace`, `append`, `truncate` | current node generation | `expected + 1` |
+| `rename` | current source generation; destination absent | `expected + 1` |
+| `delete` | current node generation | receipt generation `0` |
+
+Node names are 1–64 UTF-8 code points, single-component and free of control
+characters, `/`, `\`, `.` and `..`. Node payloads are at most 4096 bytes.
+Every operation ID is 1–128 Unicode code points and idempotent: an exact retry
+returns its recorded result, while the same ID with a different normalized
+request is rejected. Writers use `BEGIN IMMEDIATE` with `PRAGMA synchronous=FULL`;
+a stale expected generation is a conflict and leaves all nodes unchanged.
+
+This store is currently a local console/library milestone. The single-record
+broker protocol and `nerfs-workspace-mount` still expose only `/record`; a
+multi-node broker protocol and multi-file FUSE namespace remain follow-up
+integration work.
+
 ## Mounted record
 
 The separate writable mount exposes a single file named `record`.

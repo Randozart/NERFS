@@ -3,6 +3,7 @@
 
 import json
 import select
+import stat
 import signal
 import socket
 import subprocess
@@ -43,16 +44,23 @@ def ready(path, process):
 
 
 @contextmanager
-def broker(path, binary, *, expose_process=False):
+def broker(path, binary, *, expose_process=False, extra_args=()):
     """Run the installed broker with no pre-existing approval."""
-    with subprocess.Popen([binary, path, "--client-uid", "1"]) as process:
+    command = [binary, path, "--client-uid", "1", *extra_args]
+    with subprocess.Popen(command) as process:
         try:
             with ready(path / "operator.sock", process) as conn:
                 yield (conn, process) if expose_process else conn
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT)
-            if process.wait(timeout=15):
+            try:
+                status = process.wait(timeout=20)
+            except subprocess.TimeoutExpired as error:
+                process.kill()
+                process.wait(timeout=5)
+                raise RuntimeError("broker did not shut down cleanly") from error
+            if status:
                 raise RuntimeError("broker did not shut down cleanly")
 
 
@@ -209,8 +217,56 @@ def verify_repeated_sigint(path, binary):
             conn.close()
         process.send_signal(signal.SIGINT)
         process.send_signal(signal.SIGINT)
-        if process.wait(timeout=15) != 0:
+        if process.wait(timeout=20) != 0:
             raise RuntimeError("repeated interrupt did not exit cleanly")
+        for endpoint in ("operator.sock", "client.sock"):
+            if (path / endpoint).exists():
+                raise RuntimeError(f"repeated interrupt left {endpoint}")
+
+
+def verify_scoped_scope(path, binary):
+    """Exercise launcher prefix scope and durable audit through the CLI."""
+    audit_path = path / "audit.jsonl"
+    scoped_args = (
+        "--workspace", "ws-smoke",
+        "--allow-operation", "rec:",
+        "--scope-prefix",
+        "--scope-uses", "2",
+        "--scope-ttl", "60",
+        "--audit-log", str(audit_path),
+    )
+    with broker(path, binary, extra_args=scoped_args) as operator:
+        with peer(path) as client:
+            generation = request(client, "snapshot")["generation"]
+            require(request(client, "propose", operation="wrong:op",
+                            expected=generation, contents=b"synthetic".hex()),
+                    {"error": "denied"})
+            first = propose(client, "rec:one", generation)
+            approve(operator, first)
+            require(request(client, "commit", request=first),
+                    {"generation": generation + 1})
+            second = propose(client, "rec:two", generation + 1)
+            approve(operator, second)
+            require(request(client, "commit", request=second),
+                    {"generation": generation + 2})
+            require(request(client, "propose", operation="rec:three",
+                            expected=generation + 2, contents=b"synthetic".hex()),
+                    {"error": "denied"})
+            inspected = exchange(operator, {"command": "inspect"})
+            require(inspected["workspace"], "ws-smoke")
+            require(inspected["scope_remaining"], 0)
+    if stat.S_IMODE(audit_path.stat().st_mode) != 0o600:
+        raise RuntimeError("audit log is not owner-only mode 0600")
+    records = [json.loads(line) for line in audit_path.read_text().splitlines()]
+    events = [record["event"] for record in records]
+    for event in ("propose", "approve", "commit", "deny"):
+        if event not in events:
+            raise RuntimeError(f"missing audit event {event}")
+    if not all(record.get("workspace_id") == "ws-smoke" for record in records):
+        raise RuntimeError("audit workspace identity missing")
+    if any({"contents", "payload", "key", "password", "secret"} & set(record)
+           for record in records):
+        raise RuntimeError("audit log contains a forbidden field")
 
 
 def main(binary):
@@ -237,6 +293,7 @@ def main(binary):
                     {"generation": None})
             verify_installed_client(path, binary, operator)
         verify_repeated_sigint(path, binary)
+        verify_scoped_scope(path, binary)
     print("Broker kernel peer identity, approval, revocation, disconnect and restart passed.")
 
 

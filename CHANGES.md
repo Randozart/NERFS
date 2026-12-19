@@ -150,3 +150,22 @@ mount and Praetor. Recorded the Briev String-in-txn crash in
 [Briev #324](https://github.com/Randozart/briev-lang/issues/324) and the
 formatter comment-loss defect in
 [Briev #325](https://github.com/Randozart/briev-lang/issues/325).
+
+## 2026-12-19 23:19 CET
+
+Added launcher-assigned workspace scope and durable audit to the broker, plus
+a standalone multi-node synthetic store. Three parallel subagents produced the
+disjoint Briev policy tracks: [scope.bv](briev/scope.bv) for exact/prefix
+operation grants, use budgets, deadlines and revocation; [nodes.bv](briev/nodes.bv)
+for node name/payload validation, canonical request keys, replay and generation
+transitions; and [audit.bv](briev/audit.bv) for audit vocabulary and strict
+UTF-8 validation. The primary agent integrated them into `workspace_broker.py`,
+added rechecking of scope liveness during armed commit admission, added the
+`--workspace`/`--allow-operation`/scope/audit CLI surface, and installed
+`nerfs-nodes` for create/replace/append/truncate/rename/delete with durable
+receipts and serialized SQLite writers. Fixed a repeated-`SIGINT` cleanup race
+that could leave a stale broker socket. Verified with 74 tests, 24 local Briev
+proofs, staged install smoke, real 60-second broker expiry, and the isolated
+QEMU scoped-broker/audit/repeated-interrupt run (`NERFS_VM_PASSED`). The
+multi-node store is currently a library/console milestone; broker/FUSE routing
+to multiple nodes remains follow-up work.

@@ -48,5 +48,7 @@ check_graph --lab-cellar
 if [ -f /etc/nerfs-workspace-smoke ]; then
     echo "Checking writable graph"
     python3 -u -B /usr/bin/smoke_record_mount.py /usr/bin
+    echo "Checking scoped broker, audit and repeated interrupt"
+    python3 -u -B /usr/bin/smoke_broker.py /usr/bin/nerfs-broker
 fi
 echo NERFS_VM_PASSED

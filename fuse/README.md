@@ -136,9 +136,10 @@ interactive launcher uses Python 3.10+.
 
 Under PREFIX, install places the mirror and diagnostic trace in bin as
 nerfs-mirror, nerfs-trace, nerfs-absinthe, nerfs-workspace, nerfs-broker,
-nerfs-client and nerfs-workspace-mount, this guide in share/doc/nerfs/README.md,
+nerfs-client, nerfs-nodes and nerfs-workspace-mount, this guide in share/doc/nerfs/README.md,
 the trace guide in share/doc/nerfs/trace.md and the GPLv2 license in
 share/licenses/nerfs/LICENSE. The libexec/nerfs directory also contains the
-compiled Briev policy library `libnerfs-workspace.so` and its Python adapters. The trace guide uses build-tree paths.
+compiled Briev policy libraries (`libnerfs-workspace.so`, `libnerfs-scope.so`,
+`libnerfs-nodes.so`, `libnerfs-audit.so`) and their Python adapters. The trace guide uses build-tree paths.
 Substitute the installed nerfs-trace executable for the session binary.
 No service, fstab entry, setuid program or startup mount is installed.
