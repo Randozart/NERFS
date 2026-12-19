@@ -32,3 +32,7 @@ The simulator is unchanged.
 Added the [incident-access design](docs/architecture/incident-access.md)
 and outage exercises. Clarified the laptop Totem, optional rituals and
 independent recovery exception across the architecture docs. No runtime edits.
+
+## 2026-12-19 14:57 CET
+
+Started local Git history with the Python baseline. Added the [Briev trace](briev/README.md), Makefile build and six integration tests. DeepSeek V4.1 Flash proposed the transitions and test cases. The integrated version separates numeric contracts from decoding and handles pending prompts before passage. Use `make briev` and `make test`.

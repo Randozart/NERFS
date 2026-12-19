@@ -13,3 +13,7 @@ compare all working files before and after the checks.
 
 Praetor flagged nested loops in the compass checks and complexity in navigation.
 Separated transcript sampling from route comparison and used early returns.
+
+## 2026-12-19 14:57 CET
+
+The compiler skipped verification of transitions using strings. Splitting decoding from numeric progression enabled proof of the step contract. The decoder and stateful trace remain outside the verifier's model. The local build also reports an unproved standard-library double_mantissa_val condition, an implicit termination warning and a linker target-triple warning. The trace stops when arguments run out in the tested cases. The standard library path must point to lib, not lib/std.

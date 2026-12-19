@@ -4,7 +4,7 @@
 
 ## Reproduce the lab evidence
 
-Run `make test` from the repository root. The [ten tests](../../test_absinthe.py) exercise the line dispatcher with a controlled clock. They select gates deterministically and inspect internal room identities directly.
+Run `make test` from the repository root with the [Briev build prerequisites](../../briev/README.md). The [ten Python simulator tests](../../test_absinthe.py) exercise the line dispatcher with a controlled clock. They select gates deterministically and inspect internal room identities directly.
 
 | Claim under test | Evidence | What remains unknown |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ The test harness sees which room was selected. A user reading the printed replie
 
 ### 1. Check the transition model
 
-Write Briev contracts for glade entry, key acquisition, diversion, passage and lease expiry. Feed the model and Python dispatcher the same traces, including interruption, repeated commands and exact deadline equality. Compare the internal destination, lease and public reply independently. Any mismatch needs a documented decision about which contract to change before using the model as a reference.
+The [first compiled slice](../../briev/session.bv) covers the default knight and nonsense gate. Six integration tests include all eight knight destinations. Extend the Briev contracts for glade entry, key acquisition, diversion, passage and lease expiry. Feed the model and Python dispatcher the same traces, including interruption, repeated commands and exact deadline equality. Compare the internal destination, lease and public reply independently. Any mismatch needs a documented decision about which contract to change before using the model as a reference.
 
 ### 2. Establish confinement before adding a filesystem
 

@@ -84,7 +84,7 @@ A grant opens a fresh protected workspace with its own trusted input and output.
 | Briev | Specify transition preconditions and postconditions | Can the implementation and model agree on every trace in the test corpus? |
 | Hardware-backed identity and independent display | Authenticate the operator and show the actual grant | Can the operator verify the target even when the shell lies? |
 
-These are candidate responsibilities. No VM, kernel policy, hardware protocol or Briev specification has been selected or installed.
+These are candidate responsibilities. The [first Briev trace](../../briev/README.md) models one lab route. VM, kernel policy and hardware protocol choices remain open.
 
 ## Decision history
 

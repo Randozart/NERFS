@@ -11,6 +11,8 @@ Design proposals include [rituals and the Totem](docs/architecture/rituals.md) a
 
 The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.
 
+The [Briev session trace](briev/README.md) runs the default knight journey as a compiled state machine. The interactive demo still uses Python.
+
 ## Take a walk
 
 Run `make demo` with Python 3.10+ and Make. No packages or privileges needed.
@@ -80,7 +82,7 @@ room identity to distinguish the two outcomes.
 
 [Absinthe](absinthe.py) owns the session clock and transitions.
 [NERFS](nerfs.py) maps literal names to synthetic files and doors.
-Run `make test` for the [contract examples](test_absinthe.py).
+Run `python3 -B -m unittest test_absinthe` for the [contract examples](test_absinthe.py).
 
 ## Before anything gets real
 
