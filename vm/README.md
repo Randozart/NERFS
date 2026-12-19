@@ -27,3 +27,7 @@ writer run under guest UID 1. The guest uses a temporary SQLite database.
 The test checks dirty close, operator denial, expiry, approval, a stale generation
 and the committed bytes after remount. The host needs Python with SQLite
 and standard Linux utilities including setpriv and GNU tar.
+
+The writable test also stops the broker with a proposal pending. It
+requires the writer to receive EIO and checks after restart that the prior
+record remains readable and the interrupted operation has no receipt.

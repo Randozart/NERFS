@@ -3,6 +3,7 @@
 
 import contextlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,36 @@ os._exit(1)
                 writer.wait(timeout=5)
 
 
+BROKER_LOSS_WRITER = """
+import errno, os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_TRUNC)
+os.write(fd, b"uncommitted")
+try:
+    os.fsync(fd)
+except OSError as error:
+    os._exit(0 if error.errno == errno.EIO else 2)
+os._exit(1)
+"""
+
+
+def check_broker_loss(binaries, state, target):
+    """Stop the broker during a pending sync and check persisted state on restart."""
+    record = target / "record"
+    binary = binaries / "nerfs-workspace-mount"
+    with broker(state, binaries / "nerfs-broker", expose_process=True) as controls:
+        operator, server = controls
+        with mounted(state, target, binary) as command:
+            with run_writer(command, record, BROKER_LOSS_WRITER) as writer:
+                proposal = pending(operator, writer)
+                server.send_signal(signal.SIGINT)
+                require(writer.wait(timeout=15), 0)
+    with broker(state, binaries / "nerfs-broker") as operator:
+        require(exchange(operator, {"command": "receipt", "operation": proposal["operation"]}),
+                {"generation": None})
+        with mounted(state, target, binary) as command:
+            require(read(command, record), b"approved record")
+
+
 def main(binaries):
     """Run discarded, denied and durable writes, then check a remount."""
     print("Starting broker and workspace accounts", flush=True)
@@ -199,7 +230,9 @@ def main(binaries):
             with mounted(state, target, binary) as command:
                 print("Workspace mounted", flush=True)
                 require(read(command, record), b"approved record")
-    print("Mounted record approval, denial, expiry, dirty close, stale generation and remount passed.")
+        print("Checking broker loss and restart", flush=True)
+        check_broker_loss(binaries, state, target)
+    print("Mounted record approval, denial, expiry, dirty close, conflict, remount and broker loss passed.")
 
 
 if __name__ == "__main__":

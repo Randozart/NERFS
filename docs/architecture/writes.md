@@ -81,7 +81,10 @@ fails and discards staged data. A stale generation returns ESTALE.
 
 The mount keeps one connection through approval and commit. A transport
 failure during commit returns an I/O error and prints the operation ID to
-the mount's stderr for receipt lookup. Reopen after a failed sync. The mount
+the mount's stderr for receipt lookup. If the receipt exists, use its
+generation to confirm the previous write. If the broker has settled and
+the receipt is absent, reopen the record, inspect its current contents,
+then submit the intended replacement for a new approval. The mount
 has one fixed file and supports buffered edits through read and write
 syscalls. Append, shared writable mappings, file creation and rename are
 outside this interface.

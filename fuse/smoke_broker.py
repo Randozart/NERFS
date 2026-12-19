@@ -43,12 +43,12 @@ def ready(path, process):
 
 
 @contextmanager
-def broker(path, binary):
+def broker(path, binary, *, expose_process=False):
     """Run the installed broker with no pre-existing approval."""
     with subprocess.Popen([binary, path, "--client-uid", "1"]) as process:
         try:
             with ready(path / "operator.sock", process) as conn:
-                yield conn
+                yield (conn, process) if expose_process else conn
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT)
