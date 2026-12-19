@@ -2,12 +2,11 @@
 
 import os
 import re
-from pathlib import Path
 import subprocess
 import unittest
+from pathlib import Path
 
 from absinthe import Gate, Room, Session
-
 
 START = ("wsl", "glade", "absh", "greet", "take", "mash")
 WALK = ("north", "north", "east", "open", "pass")
@@ -20,7 +19,7 @@ class SessionTrace(unittest.TestCase):
     def setUpClass(cls):
         """Require a build from this checkout before invoking the trace."""
         build = subprocess.run(
-            ["make", "briev"], capture_output=True, text=True, timeout=90
+            ["make", "briev"], capture_output=True, text=True, timeout=90, check=False
         )
         report = build.stdout + build.stderr
         if (
