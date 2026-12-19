@@ -45,3 +45,10 @@ The trace still uses the normal standard library. The verifier checks the numeri
 opendir check. At 8397339, a fresh read-only root directory open succeeded
 after withdrawal even though enumeration failed. The local adapter now
 checks the lease on directory open. The root remains available to stat.
+
+## 2026-12-19 17:02 CET
+
+[NERFS #2](https://github.com/Randozart/NERFS/issues/2) records a missing
+final lease check in getattr at f1a1e97. An injected expiry during owner
+lookup allowed an in-flight reply to succeed. Requests started after
+withdrawal already failed. The callback now discards the pending result.

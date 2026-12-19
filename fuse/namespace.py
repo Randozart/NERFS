@@ -2,6 +2,7 @@
 """Exercise fresh kernel requests relative to held mirror descriptors."""
 
 import os
+import stat
 
 
 def hold(stack, path, flags):
@@ -25,7 +26,33 @@ def read_ledger(inner):
         os.close(fd)
 
 
-def prepare(stack, root):
+def metadata(root, outer, inner, link, files):
+    """Check object types before closure and repeat each syscall afterwards."""
+    checks = [
+        (lambda: os.fstat(inner), stat.S_IFDIR),
+        (lambda: os.fstat(link), stat.S_IFLNK),
+        (lambda: os.stat("ledger", dir_fd=outer), stat.S_IFREG),
+        (lambda: os.stat("recipe", dir_fd=inner), stat.S_IFREG),
+        (lambda: os.stat("still", dir_fd=inner, follow_symlinks=False), stat.S_IFLNK),
+        (lambda: os.stat("still", dir_fd=inner), stat.S_IFDIR),
+        (lambda: os.stat("still/ledger", dir_fd=inner), stat.S_IFREG),
+        (lambda: (root / "still/still").lstat(), stat.S_IFLNK),
+        (lambda: (root / "ledger").stat(), stat.S_IFREG),
+    ]
+    checks.extend((lambda fd=fd: os.fstat(fd), stat.S_IFREG) for fd in files)
+    for operation, expected in checks:
+        if stat.S_IFMT(operation().st_mode) != expected:
+            raise RuntimeError("incorrect metadata type before cutoff")
+    return [operation for operation, _ in checks]
+
+
+def check_root(root, outer):
+    """Keep cleanup metadata available on both the path and held descriptor."""
+    if not os.path.samestat(root.stat(), os.fstat(outer)):
+        raise RuntimeError("mount root identity changed")
+
+
+def prepare(stack, root, files):
     """Use the same operations for positive controls and post-cutoff denials."""
     outer = hold(stack, root, os.O_RDONLY | os.O_DIRECTORY)
     inner = hold(stack, root / "still", os.O_RDONLY | os.O_DIRECTORY)
@@ -44,4 +71,7 @@ def prepare(stack, root):
     for operation, expected in checks:
         if operation() != expected:
             raise RuntimeError(f"unexpected namespace result, expected {expected}")
-    return checks
+    check_root(root, outer)
+    operations = [operation for operation, _ in checks]
+    operations.extend(metadata(root, outer, inner, link, files))
+    return operations, outer

@@ -64,7 +64,8 @@ def check_closure(root, process, mode):
     ):
         if first.read(1) != b"B" or second.read(1) != b"A":
             raise RuntimeError("initial read failed")
-        checks = namespace.prepare(stack, root)
+        files = (first.fileno(), duplicate.fileno(), second.fileno())
+        checks, outer = namespace.prepare(stack, root, files)
         probes = mappings.prepare(stack, first, second)
         if mode == "static":
             mappings.inspect(stack, probes, first, second, False)
@@ -79,9 +80,9 @@ def check_closure(root, process, mode):
         denied(lambda: second.read(1))
         denied(lambda: (root / "ledger").read_bytes())
         denied(lambda: os.listdir(root))
-        for operation, _ in checks:
+        for operation in checks:
             denied(operation)
-        root.stat()
+        namespace.check_root(root, outer)
         mappings.inspect(stack, probes, first, second, True)
 
 

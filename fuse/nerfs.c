@@ -37,6 +37,10 @@ static int attributes(const char *path, struct stat *st, struct fuse_file_info *
         st->st_mode = S_IFREG | 0444;
         st->st_size = (off_t)strlen(data);
     }
+    if (strcmp(path, "/") && check_lease()) {
+        memset(st, 0, sizeof(*st));
+        return -EACCES;
+    }
     return 0;
 }
 

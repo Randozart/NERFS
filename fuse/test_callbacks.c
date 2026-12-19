@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define NERFS_CALLBACK_TEST
 #include <string.h>
+#include <unistd.h>
+static uid_t owner_then_interrupt(void);
+#define getuid owner_then_interrupt
 static void *copy_then_interrupt(void *dst, const void *src, size_t count);
 #define memcpy copy_then_interrupt
 #include "nerfs.c"
 #undef memcpy
+#undef getuid
 #include <assert.h>
 #include <stdint.h>
 
@@ -16,6 +20,29 @@ static void interrupt_reply(void) {
     if (pending == EXPIRE) lease.start.tv_sec -= 60;
     if (pending == REVOKE_NOW) withdraw(SIGUSR1);
     pending = NONE;
+}
+
+// Lose the lease after initial authorization while assembling attributes.
+static uid_t owner_then_interrupt(void) {
+    uid_t owner = getuid();
+    interrupt_reply();
+    return owner;
+}
+
+// Discard the whole pending result, but retain root metadata for cleanup.
+static void check_metadata(enum interruption event, const char *path) {
+    struct timespec now;
+    struct stat result, empty;
+    memset(&empty, 0, sizeof(empty));
+    withdrawn = 0;
+    assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
+    assert(begin_mirror(now) == 0);
+    pending = event;
+    assert(attributes(path, &result, NULL) == -EACCES);
+    assert(pending == NONE && lease.stage == 0);
+    assert(!memcmp(&result, &empty, sizeof(result)));
+    assert(attributes(path, &result, NULL) == -EACCES);
+    assert(attributes("/", &result, NULL) == 0 && S_ISDIR(result.st_mode));
 }
 
 // Trigger closure immediately after copying a file or link target.
@@ -146,5 +173,10 @@ int main(void) {
     check_interruption(REVOKE_NOW);
     check_namespace(EXPIRE);
     check_namespace(REVOKE_NOW);
+    const char *paths[] = {"/ledger", "/still", "/still/recipe", "/still/still"};
+    for (size_t i = 0; i < sizeof(paths)/sizeof(paths[0]); ++i) {
+        check_metadata(EXPIRE, paths[i]);
+        check_metadata(REVOKE_NOW, paths[i]);
+    }
     return 0;
 }

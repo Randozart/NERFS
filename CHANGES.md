@@ -73,3 +73,9 @@ read callbacks now clear the copied range on denial.
 The live mirror checks directory opens and rechecks listing and symlink
 replies before returning them. Mounted tests now cover held directories,
 an O_PATH symlink, relative traversal and ordinary directory opens.
+
+## 2026-12-19 17:02 CET
+
+Recheck non-root metadata before replying and clear interrupted results.
+The Linux smoke tests now cover stat, lstat and fstat through both cutoffs,
+including the root metadata exception used for cleanup.

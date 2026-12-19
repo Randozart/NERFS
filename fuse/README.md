@@ -38,6 +38,12 @@ available for unmounting. The daemon checks the lease again before replying
 with directory entries or a symlink target. An interrupted listing returns
 an error for the batch. An interrupted link read clears the target.
 
+After closure, stat, lstat and fstat on non-root objects return EACCES
+in the tested Linux configuration. The daemon checks the lease before
+assembling these attributes and again before returning them. It clears
+a pending result on denial. Root stat and fstat remain available directly.
+Reaching the root through still/still requires a link lookup and is denied.
+
 A held directory descriptor does not preserve listing rights. A held
 O_PATH symlink descriptor does not preserve readlink rights. A client
 may still have names or targets buffered before closure. The tests issue
@@ -48,7 +54,8 @@ one-byte read-only mappings. On Linux 7.3.5-2-cachyos with libfuse3 3.18.3,
 both mapping types worked on the static mount. Live shared mappings were
 refused. After either expiry or withdrawal, fresh private faults raised
 SIGBUS on both existing and new mappings. An isolated reader could still
-read its previously faulted private page. Treat the whole page as disclosed
+read its previously faulted private page in some runs. In another expiry
+run that same access raised SIGBUS. Treat the whole page as disclosed
 on first access. Both fixtures fit in a page each.
 
 When a read loses authorization during the copy, the callback clears its
