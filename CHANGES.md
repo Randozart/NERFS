@@ -67,3 +67,9 @@ Adopted Briev literal matches and first-match tables outside the seven
 verified numeric definitions. Added private and shared mapping probes,
 including a resident reader, to the staged Linux smoke tests. Interrupted
 read callbacks now clear the copied range on denial.
+
+## 2026-12-19 16:51 CET
+
+The live mirror checks directory opens and rechecks listing and symlink
+replies before returning them. Mounted tests now cover held directories,
+an O_PATH symlink, relative traversal and ordinary directory opens.

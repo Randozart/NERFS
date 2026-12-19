@@ -32,8 +32,16 @@ uses Linux CLOCK_BOOTTIME so elapsed time includes suspend. It advances
 the Briev countdown on demand, checks the mirror fixture ID on opens and
 reads, and checks time again before returning bytes. Live opens use
 direct I/O to bypass the file page cache. Entry and attribute timeouts
-are zero. New file reads and directory listings after closure return
-EACCES. Root attributes remain available for unmounting.
+are zero. After closure, ordinary file reads, directory opens and
+listings, and link target requests return EACCES. Root attributes remain
+available for unmounting. The daemon checks the lease again before replying
+with directory entries or a symlink target. An interrupted listing returns
+an error for the batch. An interrupted link read clears the target.
+
+A held directory descriptor does not preserve listing rights. A held
+O_PATH symlink descriptor does not preserve readlink rights. A client
+may still have names or targets buffered before closure. The tests issue
+fresh requests and make no claim that Linux invalidates every path handle.
 
 The smoke tests compare held and duplicate descriptors, fresh opens and
 one-byte read-only mappings. On Linux 7.3.5-2-cachyos with libfuse3 3.18.3,

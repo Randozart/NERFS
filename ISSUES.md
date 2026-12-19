@@ -38,3 +38,10 @@ The trace still uses the normal standard library. The verifier checks the numeri
 ## 2026-12-19 16:40 CET
 
 [Briev #320](https://github.com/Randozart/briev-lang/issues/320) tracks skipped numeric proofs for first-match tables. A standalone guard and table printed the same result on 611ca0f22. Only the guard proved. Converting the seven numeric bodies together reduced the project proof count from seven to zero.
+
+## 2026-12-19 16:51 CET
+
+[NERFS #1](https://github.com/Randozart/NERFS/issues/1) records a missing
+opendir check. At 8397339, a fresh read-only root directory open succeeded
+after withdrawal even though enumeration failed. The local adapter now
+checks the lease on directory open. The root remains available to stat.

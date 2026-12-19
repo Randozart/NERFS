@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-19T16:48:58+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "completed"
 baseline_commit: "8397339e15cb72c898358dc7a7de6371f148febb"
 supersedes: []
 superseded_by: []
@@ -36,3 +36,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 ## Change history
 
 - 2026-12-19T16:48:58+01:00 — Plan created before implementation.
+
+- 2026-12-19T16:51:42+01:00 — efbad59 fixed NERFS #1 locally. All nine namespace probes passed before closure and were denied after both real expiry and withdrawal. Static controls, root stat, unmount, sanitizer callbacks, 32 tests, seven numeric proofs and Praetor passed. Limits documented in fuse/README.md and docs/architecture/evaluation.md.
