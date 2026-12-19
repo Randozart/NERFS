@@ -9,11 +9,12 @@ from pathlib import Path
 from absinthe import Gate, Room, Session
 
 START = ("wsl", "glade", "absh", "greet", "take", "mash")
+IDENTITY = (*START[:4], "take-id")
 WALK = ("north", "north", "east", "open", "pass")
 
 
 class SessionTrace(unittest.TestCase):
-    """Check normalized events for the default knight and nonsense gate."""
+    """Check normalized events for the default knight and both synthetic gates."""
 
     @classmethod
     def setUpClass(cls):
@@ -76,6 +77,30 @@ class SessionTrace(unittest.TestCase):
             [12, 12, 12, 12, 12, 13, 13, 0],
         )
 
+    def test_identity_challenge(self):
+        """One or more probes are required before the simulated verdict."""
+        for replies, expected in (
+            (("ok",), [0]),
+            (("fail",), [0]),
+            (("cancel",), [2]),
+            (("pass",), [0]),
+            (("leave",), [0]),
+            (("mash", "cancel"), [15, 2]),
+            (("mash", "fail"), [15, 0]),
+            (("mash", "leave"), [15, 0]),
+            (("mash", "pass"), [15, 0]),
+            (("mash", "mash", "ok"), [15, 15, 6]),
+        ):
+            with self.subTest(replies=replies):
+                self.assertEqual(
+                    self.trace(*IDENTITY, *replies)[3:], [4, 14, *expected]
+                )
+
+    def test_identity_reentry(self):
+        """Cancellation clears the previous probe even when the gate is reopened."""
+        events = (*IDENTITY, "mash", "cancel", "absh", "greet", "take-id", "ok")
+        self.assertEqual(self.trace(*events)[4:], [14, 15, 2, 3, 4, 14, 0])
+
     def test_knight_destinations(self):
         """Compare all eight knight routes against the existing Python dispatcher."""
         for first, last in (
@@ -90,17 +115,24 @@ class SessionTrace(unittest.TestCase):
         ):
             with self.subTest(first=first, last=last):
                 moves = (first, first, last)
-                stage = self.trace(*START, *moves, "open", "pass")[-1]
-                self.assertEqual(
-                    {11: Room.CELLAR, 13: Room.REFLECTION}[stage], reference(moves)
-                )
+                self.check_route(moves, START, Gate.NONSENSE)
+                self.check_route(moves, (*IDENTITY, "mash", "ok"), Gate.IDENTITY)
+
+    def check_route(self, moves, prefix, gate):
+        """Compare a compiled passage with the chosen Python challenge."""
+        stage = self.trace(*prefix, *moves, "open", "pass")[-1]
+        self.assertEqual(
+            {11: Room.CELLAR, 13: Room.REFLECTION}[stage], reference(moves, gate)
+        )
 
 
-def reference(moves):
+def reference(moves, gate):
     """Replay the same direction choices using the actual lab commands."""
     session = Session()
     commands = ["wsl", "cd glade", "absh", "greet fairy", "take key", "mash abc"]
+    if gate == Gate.IDENTITY:
+        commands.append("ok")
     commands.extend("go " + move for move in moves)
     for line in [*commands, "open door with key", "pass door"]:
-        session.step(line, 0, lambda options: Gate.NONSENSE)
+        session.step(line, 0, lambda options: gate)
     return session.room
