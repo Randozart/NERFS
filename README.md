@@ -1,9 +1,10 @@
-# NERFS & Absinthe
+# NERFS — Non-Euclidean Reactive File System
 
 > Indulge the Absinthe.
 
-A tabletop version of a peculiar administration ritual. Your Windows facade has
-one way in. Your cellar has one more door than geometry strictly allows.
+[Install the Linux filesystem](fuse/README.md) to mount a read-only synthetic mirror.
+The Briev trace supplies the mirror fixtures at build time. The interactive
+Absinthe simulator remains separate from the mount.
 
 Read the [architecture overview](docs/architecture/README.md), [threat model](docs/architecture/security.md) and [evaluation plan](docs/architecture/evaluation.md).
 
@@ -11,7 +12,7 @@ Design proposals include [rituals and the Totem](docs/architecture/rituals.md) a
 
 The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.
 
-The [Briev session trace](briev/README.md) runs the default knight journey and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The interactive demo still uses Python.
+The [Briev session trace](briev/README.md) runs all four chess journeys and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The interactive demo still uses Python.
 
 ## Take a walk
 
@@ -86,9 +87,9 @@ Run `python3 -B -m unittest test_absinthe` for the [contract examples](test_absi
 
 ## Before anything gets real
 
-Everything lives in one process. Anyone can read the fixtures or script the
+The Python simulation runs in one process. Anyone can read the fixtures or script the
 whole ritual. A mash proves neither identity nor human presence. The dotfile
-is a cue anyone can copy. There is no Bash execution, mount, Wine, WSL,
+is a cue anyone can copy. The Python demo has no Bash execution, mount, Wine, WSL,
 password verifier or host access control here.
 
 The first usability experiment is to compare uninterrupted admin tasks with
@@ -99,8 +100,8 @@ when a lease expires.
 For a systems prototype, start in a disposable VM with synthetic data.
 Keep real authentication on a separate trusted surface before either gate.
 Test that only the WSL namespace can reach the broker, then check open
-handles across expiry before introducing writes. A read-only FUSE adapter
-and Briev contracts for those transitions can follow once the model settles.
+handles across expiry before introducing writes. The static Linux mirror
+has no access to protected resources.
 
 ## License
 

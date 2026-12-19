@@ -1,6 +1,6 @@
 # NERFS and Absinthe architecture
 
-**Status · 19 December 2026** · The Python lab exists. The systems design below is a proposal for a disposable VM. No component currently protects host data.
+**Status · 19 December 2026** · The Python lab, Briev trace and static Linux mirror exist. The systems design below is a proposal for a disposable VM. No component currently protects host data.
 
 The central question is whether an administrator can reliably tell which resources they control while someone observing the shell cannot tell from the ritual alone. Two requirements pull in opposite directions. A convincing mirror hides mistakes. A good administration tool helps people notice them before they act. The proposed design gives the operator a separate way to verify the target.
 
@@ -12,6 +12,8 @@ The central question is whether an administrator can reliably tell which resourc
 - [Lab walkthrough](../../README.md) runs the current implementation.
 
 ## What runs today
+
+The [Linux mirror](../../fuse/README.md) embeds the public ledger and recipe from a build-time Briev trace. Its FUSE callbacks serve those bytes independently of interactive sessions. It exposes no protected workspace.
 
 One Python process reads lines, updates a session and prints strings. The labels L0, L1 and L2 describe rooms in that process. The only separation between rooms is the program's control flow.
 
@@ -84,7 +86,7 @@ A grant opens a fresh protected workspace with its own trusted input and output.
 | Briev | Specify transition preconditions and postconditions | Can the implementation and model agree on every trace in the test corpus? |
 | Hardware-backed identity and independent display | Authenticate the operator and show the actual grant | Can the operator verify the target even when the shell lies? |
 
-These are candidate responsibilities. The [first Briev trace](../../briev/README.md) models one lab route. VM, kernel policy and hardware protocol choices remain open.
+These are candidate responsibilities. The [first Briev trace](../../briev/README.md) models all four chess walks. VM, kernel policy and hardware protocol choices remain open.
 
 ## Decision history
 

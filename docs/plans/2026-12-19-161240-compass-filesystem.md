@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-19T16:12:40+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "completed"
 baseline_commit: "91af87f0b9bb58c196580e8b773c578378e1f5a1"
 supersedes: []
 superseded_by: []
@@ -36,3 +36,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 ## Change history
 
 - 2026-12-19T16:12:40+01:00 — Plan created before implementation.
+
+- 2026-12-19T16:22:34+01:00 — Seven numeric proofs and 32 Python tests passed, including 256 profile comparisons. C callback tests passed with ASan and UBSan. The host exposed /dev/fuse outside the sandbox. Verified temporary read-only mount and unmount. Final staged install, make test, Praetor and evidence.py run/status in /tmp/nerfs-chess.uHtNqm.

@@ -52,3 +52,7 @@ Applied GPL-2.0-only to the project and pinned the existing author identity loca
 ## 2026-12-19 16:02 CET
 
 Added [read-only fixture commands](briev/README.md#read-only-fixtures) in briev/session.bv and five tests in test_briev.py. DeepSeek Flash proposed graph-specific identifiers and boundary cases. All reads resolve to synthetic literals. Used `make briev` and `make test` with the current debug compiler.
+
+## 2026-12-19 16:22 CET
+
+NERFS stands for Non-Euclidean Reactive File System. Added four configurable Briev chess routes and a [Linux mirror](fuse/README.md) with a staged installer. DeepSeek Flash contributed route design and callback test suggestions. The integrated version uses relative directions and an extra bishop stage. Verified with `make test`, a staged install, sanitizer checks and a temporary FUSE mount. The mounted image is static and contains only public synthetic data.

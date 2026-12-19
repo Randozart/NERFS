@@ -33,4 +33,5 @@ install: mirror
 	install -Dm755 "$(BUILD_DIR)/session" "$(DESTDIR)$(PREFIX)/bin/nerfs-trace"
 	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/nerfs/LICENSE"
 	install -Dm644 fuse/README.md "$(DESTDIR)$(PREFIX)/share/doc/nerfs/README.md"
-	install -Dm644 briev/README.md "$(DESTDIR)$(PREFIX)/share/doc/nerfs/trace.md"
+	sed -E 's/\[([^]]+)\]\([^)]+\)/\1/g' briev/README.md > "$(BUILD_DIR)/trace.md"
+	install -Dm644 "$(BUILD_DIR)/trace.md" "$(DESTDIR)$(PREFIX)/share/doc/nerfs/trace.md"
