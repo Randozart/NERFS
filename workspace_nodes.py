@@ -1,0 +1,439 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""SQLite adapter for Briev-owned multi-node synthetic storage policy."""
+
+import ctypes
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+I64 = ctypes.c_int64
+CSTR = ctypes.c_char_p
+
+CREATE = 1
+REPLACE = 2
+APPEND = 3
+TRUNCATE = 4
+RENAME = 5
+DELETE = 6
+
+
+class GenerationConflict(ValueError):
+    """The node changed since the caller took its snapshot."""
+
+
+@dataclass(frozen=True)
+class NodeRequest:
+    """One normalized request passed from a Storage method to Briev policy."""
+
+    source: str
+    target: str | None = None
+    expected: int = 0
+    length: int = 0
+    contents: bytes | None = None
+
+
+def _library_path():
+    """Locate the compiled Briev node policy library."""
+    candidates = []
+    configured = os.environ.get("NERFS_NODES_LIB")
+    if configured:
+        candidates.append(Path(configured))
+    here = Path(__file__).resolve().parent
+    candidates.extend((here / "libnerfs-nodes.so", here / "nodes.so"))
+    build_dir = os.environ.get("BUILD_DIR", "/scratch/briev-builds/nerfs-nodes")
+    candidates.append(Path(build_dir) / "nodes.so")
+    candidates.append(Path("/scratch/briev-builds/nerfs/nodes.so"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError(
+        "node policy library not found; build nodes.so and set NERFS_NODES_LIB"
+    )
+
+
+def _signature(library, name, arguments, result):
+    """Bind one exported Briev function with an explicit C ABI."""
+    function = getattr(library, name)
+    function.argtypes = arguments
+    function.restype = result
+    return function
+
+
+LIBRARY = _library_path()
+_lib = ctypes.CDLL(str(LIBRARY))
+_lib.__briev_init_state.argtypes = []
+_lib.__briev_init_state.restype = ctypes.c_void_p
+_lib.__briev_init_state()
+
+_request_key = _signature(
+    _lib, "nerfs_nodes_request_key",
+    [I64, CSTR, CSTR, CSTR, I64, I64, CSTR], ctypes.c_void_p,
+)
+_valid_name = _signature(_lib, "nerfs_nodes_valid_name", [CSTR], I64)
+_valid_operation = _signature(_lib, "nerfs_nodes_valid_operation", [CSTR], I64)
+_max_bytes = _signature(_lib, "nerfs_nodes_max_bytes", [], I64)
+_replay = _signature(_lib, "nerfs_nodes_replay", [I64, CSTR, CSTR], I64)
+_decide = _signature(_lib, "nerfs_nodes_decide", [I64] * 7, I64)
+_result_generation = _signature(_lib, "nerfs_nodes_result_generation", [I64, I64], I64)
+
+MAX_NODE_BYTES = _max_bytes()
+
+
+def _text(pointer):
+    """Copy a Briev-owned NUL-terminated ASCII string into Python bytes."""
+    return ctypes.string_at(pointer) if pointer else b""
+
+
+def _encode_text(value, label):
+    """Encode one validated Briev text field as lowercase UTF-8 hex."""
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string")
+    return value.encode("utf-8").hex().encode("ascii")
+
+
+def _encode_payload(contents):
+    """Encode raw node bytes as lowercase hex, or empty bytes for absent data."""
+    if contents is None:
+        return b""
+    if not isinstance(contents, bytes):
+        raise TypeError("node contents must be bytes")
+    return contents.hex().encode("ascii")
+
+
+def validate_name(name):
+    """Reject names outside the Briev node-name contract."""
+    if _valid_name(_encode_text(name, "name")) != 1:
+        raise ValueError("invalid node name")
+    return name
+
+
+def validate_operation(operation):
+    """Reject operation IDs outside the Briev operation contract."""
+    if _valid_operation(_encode_text(operation, "operation")) != 1:
+        raise ValueError("invalid operation ID")
+    return operation
+
+
+def _require_int(value, label):
+    """Require an actual integer and reject bools or other coercible types."""
+    if type(value) is not int:
+        raise TypeError(f"{label} must be an integer")
+
+
+def _require_optional(value, expected, message):
+    """Allow None or require one concrete Python type."""
+    if value is not None and not isinstance(value, expected):
+        raise TypeError(message)
+
+
+def _require_bytes(contents):
+    """Require concrete bytes for create, replace and append payloads."""
+    if not isinstance(contents, bytes):
+        raise TypeError("node contents must be bytes")
+    return contents
+
+
+def _validate_request_types(request):
+    """Reject Python value types that cannot cross the Briev ABI."""
+    _require_int(request.expected, "expected")
+    _require_int(request.length, "length")
+    if not isinstance(request.source, str):
+        raise TypeError("source must be a string")
+    _require_optional(request.target, str, "target must be a string")
+    _require_optional(request.contents, bytes, "node contents must be bytes")
+
+
+def _prepare_request(kind, operation, request):
+    """Validate one request and obtain its Briev-owned canonical key."""
+    _validate_request_types(request)
+    operation_hex = _encode_text(operation, "operation")
+    source_hex = _encode_text(request.source, "source")
+    target_hex = b"" if request.target is None else _encode_text(request.target, "target")
+    payload_hex = _encode_payload(request.contents)
+    pointer = _request_key(
+        kind, operation_hex, source_hex, target_hex,
+        request.expected, request.length, payload_hex,
+    )
+    request_key = _text(pointer)
+    if not request_key:
+        raise ValueError("invalid node request")
+    return request_key
+
+
+def _connect(path):
+    """Open one bounded SQLite connection for a storage operation."""
+    return sqlite3.connect(path, timeout=10)
+
+
+def initialize(path):
+    """Create the node and durable receipt tables in a caller-owned database."""
+    with closing(_connect(path)) as db:
+        db.executescript(
+            """
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS node (
+                name TEXT PRIMARY KEY NOT NULL,
+                generation INTEGER NOT NULL CHECK (generation >= 1),
+                contents BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS node_receipt (
+                operation TEXT PRIMARY KEY NOT NULL,
+                request_key TEXT NOT NULL,
+                result_generation INTEGER NOT NULL
+            );
+            COMMIT;
+            """
+        )
+
+
+def _node_row(db, name):
+    """Read one node generation and its exact bytes."""
+    row = db.execute(
+        "SELECT generation, contents FROM node WHERE name = ?", (name,)
+    ).fetchone()
+    if row is None:
+        return None
+    return row[0], bytes(row[1])
+
+
+def _replay_if_recorded(db, operation, request_key):
+    """Return a recorded result for an exact replay, or None when new."""
+    row = db.execute(
+        "SELECT request_key, result_generation FROM node_receipt WHERE operation = ?",
+        (operation,),
+    ).fetchone()
+    stored_key = b"" if row is None else row[0].encode("ascii")
+    result = _replay(0 if row is None else 1, stored_key, request_key)
+    if result == -1:
+        raise ValueError("operation ID already used")
+    if result == -2:
+        raise ValueError("invalid node receipt state")
+    return None if result == 0 else row[1]
+
+
+def _decision_facts(request, source_row, target_exists):
+    """Project database rows into the integer facts Briev decides on."""
+    source_exists = 0 if source_row is None else 1
+    source_generation = 0 if source_row is None else source_row[0]
+    current_length = 0 if source_row is None else len(source_row[1])
+    addition_length = 0 if request.contents is None else len(request.contents)
+    return (
+        source_exists, source_generation, target_exists,
+        current_length, addition_length,
+    )
+
+
+def _authorize(kind, request, source_row, target_exists):
+    """Ask Briev to admit or reject one mutation from durable host facts."""
+    facts = _decision_facts(request, source_row, target_exists)
+    decision = _decide(kind, request.expected, *facts)
+    if decision == -1:
+        raise GenerationConflict("node generation changed")
+    if decision != 0:
+        raise ValueError("invalid node transition")
+
+
+def _result(kind, expected):
+    """Ask Briev for the generation a successful transition produces."""
+    generation = _result_generation(kind, expected)
+    if generation < 0:
+        raise ValueError("invalid result generation")
+    return generation
+
+
+def _insert_node(db, name, generation, contents):
+    """Insert a previously absent node, converting a race to a conflict."""
+    try:
+        db.execute(
+            "INSERT INTO node(name, generation, contents) VALUES (?, ?, ?)",
+            (name, generation, contents),
+        )
+    except sqlite3.IntegrityError as error:
+        raise GenerationConflict("node already exists") from error
+
+
+def _update_node(db, name, expected, generation, contents):
+    """Replace one node only if its expected generation still matches."""
+    updated = db.execute(
+        "UPDATE node SET generation = ?, contents = ? "
+        "WHERE name = ? AND generation = ?",
+        (generation, contents, name, expected),
+    )
+    if updated.rowcount != 1:
+        raise GenerationConflict("node generation changed")
+
+
+def _rename_node(db, request, source_row, generation):
+    """Move one node atomically after Briev verified target absence."""
+    contents = source_row[1]
+    _insert_node(db, request.target, generation, contents)
+    removed = db.execute(
+        "DELETE FROM node WHERE name = ? AND generation = ?",
+        (request.source, request.expected),
+    )
+    if removed.rowcount != 1:
+        raise GenerationConflict("node generation changed")
+
+
+def _delete_node(db, request):
+    """Delete one node only if its expected generation still matches."""
+    removed = db.execute(
+        "DELETE FROM node WHERE name = ? AND generation = ?",
+        (request.source, request.expected),
+    )
+    if removed.rowcount != 1:
+        raise GenerationConflict("node generation changed")
+
+
+def _apply_create(db, request, source_row, generation):
+    """Insert one new node with the caller's exact bytes."""
+    _insert_node(db, request.source, generation, request.contents)
+
+
+def _apply_replace(db, request, source_row, generation):
+    """Replace one node's contents when Briev admitted the generation."""
+    _update_node(db, request.source, request.expected, generation, request.contents)
+
+
+def _apply_append(db, request, source_row, generation):
+    """Append bytes to the existing snapshot when Briev approved the length."""
+    combined = source_row[1] + (request.contents or b"")
+    _update_node(db, request.source, request.expected, generation, combined)
+
+
+def _apply_truncate(db, request, source_row, generation):
+    """Set the snapshot to an exact length, zero-filling when extending."""
+    padded = source_row[1][:request.length].ljust(request.length, b"\x00")
+    _update_node(db, request.source, request.expected, generation, padded)
+
+
+def _apply_rename(db, request, source_row, generation):
+    """Move the existing snapshot to the approved destination."""
+    _rename_node(db, request, source_row, generation)
+
+
+def _apply_delete(db, request, source_row, generation):
+    """Delete the existing snapshot after Briev confirmed its generation."""
+    _delete_node(db, request)
+
+
+_MUTATIONS = {
+    CREATE: _apply_create,
+    REPLACE: _apply_replace,
+    APPEND: _apply_append,
+    TRUNCATE: _apply_truncate,
+    RENAME: _apply_rename,
+    DELETE: _apply_delete,
+}
+
+
+def _mutate(db, kind, request, source_row, generation):
+    """Dispatch the exact storage mutation authorized by Briev."""
+    action = _MUTATIONS.get(kind)
+    if action is None:
+        raise ValueError("invalid node transition")
+    action(db, request, source_row, generation)
+
+
+def _record_receipt(db, operation, request_key, generation):
+    """Persist the Briev-generated key and result in the same transaction."""
+    db.execute(
+        "INSERT INTO node_receipt(operation, request_key, result_generation) "
+        "VALUES (?, ?, ?)",
+        (operation, request_key.decode("ascii"), generation),
+    )
+
+
+class Storage:
+    """Transactional multi-node synthetic storage with durable receipts."""
+
+    def __init__(self, path):
+        """Initialize a node database at the caller-owned path."""
+        self.path = str(Path(path))
+        initialize(self.path)
+
+    def _execute(self, kind, operation, request):
+        """Run one serialized operation and apply Briev's decision."""
+        validate_operation(operation)
+        request_key = _prepare_request(kind, operation, request)
+        with closing(_connect(self.path)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            replayed = _replay_if_recorded(db, operation, request_key)
+            if replayed is not None:
+                return replayed
+            source_row = _node_row(db, request.source)
+            target_exists = 0
+            if kind == RENAME:
+                target_exists = 1 if _node_row(db, request.target) is not None else 0
+            _authorize(kind, request, source_row, target_exists)
+            generation = _result(kind, request.expected)
+            _mutate(db, kind, request, source_row, generation)
+            _record_receipt(db, operation, request_key, generation)
+            return generation
+
+    def create(self, operation, name, contents):
+        """Create a previously absent node at generation one."""
+        payload = _require_bytes(contents)
+        return self._execute(CREATE, operation, NodeRequest(name, contents=payload))
+
+    def replace(self, operation, name, expected, contents):
+        """Replace one node when its expected generation matches."""
+        payload = _require_bytes(contents)
+        return self._execute(
+            REPLACE, operation, NodeRequest(name, expected=expected, contents=payload)
+        )
+
+    def append(self, operation, name, expected, contents):
+        """Append bytes to a node when the combined size stays within bounds."""
+        payload = _require_bytes(contents)
+        return self._execute(
+            APPEND, operation, NodeRequest(name, expected=expected, contents=payload)
+        )
+
+    def truncate(self, operation, name, expected, length):
+        """Set a node to an exact length, zero-filling when extending."""
+        return self._execute(
+            TRUNCATE, operation, NodeRequest(name, expected=expected, length=length)
+        )
+
+    def rename(self, operation, old_name, expected, new_name):
+        """Atomically rename a node when the destination is absent."""
+        if not isinstance(new_name, str):
+            raise TypeError("new_name must be a string")
+        return self._execute(
+            RENAME, operation,
+            NodeRequest(old_name, target=new_name, expected=expected),
+        )
+
+    def delete(self, operation, name, expected):
+        """Delete a node and record result generation zero."""
+        return self._execute(DELETE, operation, NodeRequest(name, expected=expected))
+
+    def snapshot(self, name):
+        """Return (generation, bytes) for one node, or None when absent."""
+        validate_name(name)
+        with closing(_connect(self.path)) as db:
+            return _node_row(db, name)
+
+    def list_nodes(self):
+        """Return (name, generation, byte_length) rows in name order."""
+        with closing(_connect(self.path)) as db:
+            return [
+                (row[0], row[1], row[2])
+                for row in db.execute(
+                    "SELECT name, generation, length(contents) FROM node ORDER BY name"
+                )
+            ]
+
+    def receipt(self, operation):
+        """Return a durable result generation, or None when unreceipted."""
+        validate_operation(operation)
+        with closing(_connect(self.path)) as db:
+            row = db.execute(
+                "SELECT result_generation FROM node_receipt WHERE operation = ?",
+                (operation,),
+            ).fetchone()
+        return None if row is None else row[0]

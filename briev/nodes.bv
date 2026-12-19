@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Multi-node synthetic storage policy. Python owns SQLite connections and
+// applies mutations; this module validates requests, decides transition
+// eligibility and owns generation and replay semantics.
+import "glue/c.bv";
+import "std/string.bv";
+
+// Public operation kinds; Python method names map directly to these codes.
+// 1 create, 2 replace, 3 append, 4 truncate, 5 rename, 6 delete.
+
+// A generation is always a non-negative signed 64-bit value.
+defn node_generation_ok(expected: Int)
+    [true][term == true || term == false] -> Bool {
+    term expected >= 0 && expected <= 9223372036854775806;
+};
+
+// Return the next generation without permitting signed overflow.
+defn node_generation_after(expected: Int)
+    [expected >= 0 && expected <= 9223372036854775806]
+    [term == expected + 1] -> Int {
+    term expected + 1;
+};
+
+// Append is permitted only while the resulting byte length fits 4096.
+defn node_append_allowed(current: Int, addition: Int)
+    [current >= 0 && current <= 4096 && addition >= 0 && addition <= 4096]
+    [(term == 0 || term == 1) && ((term == 1) == (current + addition <= 4096))] -> Int {
+    when current + addition <= 4096 { term 1; };
+    term 0;
+};
+
+// Lowercase hexadecimal is the lossless host representation of raw bytes.
+defn node_hex_char(code: Int) [true][term == true || term == false] -> Bool {
+    term (code >= 48 && code <= 57) || (code >= 97 && code <= 102);
+};
+
+// Scan hex digits until the declared end or the first non-hex byte.
+defn node_hex_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index >= length { term 0; };
+    when !node_hex_char(byte_at(text, index)) { term 1; };
+    term node_hex_scan(text, index + 1, length);
+};
+
+// Decode one validated lowercase hexadecimal byte.
+defn node_hex_byte(text: String, index: Int)
+    [true][term >= 0 && term <= 255] -> Int {
+    let high: Int = 0;
+    let low: Int = 0;
+    let high_char: Int = byte_at(text, index);
+    let low_char: Int = byte_at(text, index + 1);
+    when high_char >= 48 && high_char <= 57 { high = high_char - 48; };
+    when high_char >= 97 && high_char <= 102 { high = high_char - 87; };
+    when low_char >= 48 && low_char <= 57 { low = low_char - 48; };
+    when low_char >= 97 && low_char <= 102 { low = low_char - 87; };
+    term high * 16 + low;
+};
+
+// Count UTF-8 code points from the leading bytes of validated UTF-8 hex.
+defn node_codepoint_scan(text: String, index: Int, length: Int, count: Int)
+    [true][term >= 0] -> Int {
+    when index < 0 { term 0; };
+    when index + 1 >= length { term count; };
+    let code: Int = node_hex_byte(text, index);
+    when (code & 192) != 128 {
+        term node_codepoint_scan(text, index + 2, length, count + 1);
+    };
+    term node_codepoint_scan(text, index + 2, length, count);
+};
+
+// Reject bytes that would make a synthetic node name ambiguous or unsafe.
+defn node_name_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index + 1 >= length { term 0; };
+    let code: Int = node_hex_byte(text, index);
+    when code < 32 || code == 47 || code == 92 || code == 127 { term 1; };
+    term node_name_scan(text, index + 2, length);
+};
+
+// Payloads are at most 4096 bytes, encoded as 8192 lowercase hex digits.
+defn node_valid_payload(text: String)
+    [true][term == true || term == false] -> Bool {
+    let length: Int = text::Length;
+    when length % 2 != 0 || length > 8192 { term false; };
+    term node_hex_scan(text, 0, length) == 0;
+};
+
+// Operation IDs remain 1..128 Unicode code points and lossless in hex.
+defn node_valid_operation(text: String)
+    [true][term == true || term == false] -> Bool {
+    let length: Int = text::Length;
+    when length < 2 || length > 1024 || length % 2 != 0 { term false; };
+    when node_hex_scan(text, 0, length) != 0 { term false; };
+    let count: Int = node_codepoint_scan(text, 0, length, 0);
+    term count >= 1 && count <= 128;
+};
+
+// Names are 1..64 UTF-8 code points, single-component and free of controls.
+defn node_valid_name(text: String)
+    [true][term == true || term == false] -> Bool {
+    let length: Int = text::Length;
+    when length < 2 || length > 512 || length % 2 != 0 { term false; };
+    when text == "2e" || text == "2e2e" { term false; };
+    when node_hex_scan(text, 0, length) != 0 { term false; };
+    when node_name_scan(text, 0, length) != 0 { term false; };
+    let count: Int = node_codepoint_scan(text, 0, length, 0);
+    term count >= 1 && count <= 64;
+};
+
+// Build a collision-free canonical request key with Briev-owned encoding.
+// Hex fields contain no '|' separator; expected and length are decimal.
+defn node_request_key(kind: Int, operation: String, source: String,
+                      target: String, expected: Int, length: Int,
+                      payload: String) -> String {
+    let prefix: String = "1";
+    when kind == 2 { prefix = "2"; };
+    when kind == 3 { prefix = "3"; };
+    when kind == 4 { prefix = "4"; };
+    when kind == 5 { prefix = "5"; };
+    when kind == 6 { prefix = "6"; };
+    term prefix + "|" + operation + "|" + source + "|" + target + "|"
+        + to_string(expected) + "|" + to_string(length) + "|" + payload;
+};
+
+// Validate kind-specific fields and return the canonical request key.
+// An empty result reports an invalid request.
+export defn nerfs_nodes_request_key(kind: Int, operation_hex: CStr,
+                                    source_hex: CStr, target_hex: CStr,
+                                    expected: Int, length: Int,
+                                    payload_hex: CStr) -> CStr {
+    when kind < 1 || kind > 6 || !node_generation_ok(expected) { term "" as CStr; };
+    when length < 0 || length > 4096 { term "" as CStr; };
+    let operation: String = operation_hex as String;
+    let source: String = source_hex as String;
+    let target: String = target_hex as String;
+    let payload: String = payload_hex as String;
+    when !node_valid_operation(operation) || !node_valid_name(source) { term "" as CStr; };
+    when kind == 1 {
+        when expected != 0 || length != 0 || target::Length != 0 { term "" as CStr; };
+        when !node_valid_payload(payload) { term "" as CStr; };
+        term node_request_key(kind, operation, source, target, expected, length, payload) as CStr;
+    };
+    when kind == 2 || kind == 3 {
+        when expected < 1 || length != 0 || target::Length != 0 { term "" as CStr; };
+        when !node_valid_payload(payload) { term "" as CStr; };
+        term node_request_key(kind, operation, source, target, expected, length, payload) as CStr;
+    };
+    when kind == 4 {
+        when expected < 1 || target::Length != 0 || payload::Length != 0 { term "" as CStr; };
+        term node_request_key(kind, operation, source, target, expected, length, payload) as CStr;
+    };
+    when kind == 5 {
+        when expected < 1 || length != 0 || payload::Length != 0 { term "" as CStr; };
+        when target::Length == 0 || !node_valid_name(target) || target == source { term "" as CStr; };
+        term node_request_key(kind, operation, source, target, expected, length, payload) as CStr;
+    };
+    when expected < 1 || target::Length != 0 || payload::Length != 0 { term "" as CStr; };
+    term node_request_key(kind, operation, source, target, expected, length, payload) as CStr;
+};
+
+// Pure validation helpers let adapters validate names/operations without
+// duplicating the Briev rules.
+export defn nerfs_nodes_valid_name(name_hex: CStr) -> Int {
+    let name: String = name_hex as String;
+    when node_valid_name(name) { term 1; };
+    term 0;
+};
+
+export defn nerfs_nodes_valid_operation(operation_hex: CStr) -> Int {
+    let operation: String = operation_hex as String;
+    when node_valid_operation(operation) { term 1; };
+    term 0;
+};
+
+export defn nerfs_nodes_max_bytes() -> Int {
+    term 4096;
+};
+
+// Replay decision: 0 no receipt, 1 exact replay, -1 reused ID, -2 bad state.
+export defn nerfs_nodes_replay(receipt_present: Int, stored_key: CStr,
+                               new_key: CStr) -> Int {
+    when receipt_present < 0 || receipt_present > 1 { term -2; };
+    when receipt_present == 0 { term 0; };
+    let stored: String = stored_key as String;
+    let fresh: String = new_key as String;
+    when stored == fresh { term 1; };
+    term -1;
+};
+
+// Apply decision from durable host facts. 0 apply, -1 conflict, -2 invalid.
+export defn nerfs_nodes_decide(kind: Int, expected: Int, source_exists: Int,
+                               source_generation: Int, target_exists: Int,
+                               current_length: Int, addition_length: Int) -> Int {
+    when kind < 1 || kind > 6 || !node_generation_ok(expected) { term -2; };
+    when source_exists < 0 || source_exists > 1 || target_exists < 0 || target_exists > 1 {
+        term -2;
+    };
+    when kind != 5 && target_exists != 0 { term -2; };
+    when kind != 1 && expected < 1 { term -2; };
+    when current_length < 0 || current_length > 4096 || addition_length < 0 || addition_length > 4096 {
+        term -2;
+    };
+    when kind == 1 {
+        when expected != 0 { term -2; };
+        when source_exists == 0 { term 0; };
+        term -1;
+    };
+    when kind == 2 || kind == 4 {
+        when source_exists == 1 && source_generation == expected { term 0; };
+        term -1;
+    };
+    when kind == 3 {
+        when source_exists != 1 || source_generation != expected { term -1; };
+        when node_append_allowed(current_length, addition_length) == 0 { term -2; };
+        term 0;
+    };
+    when kind == 5 {
+        when source_exists == 1 && source_generation == expected && target_exists == 0 {
+            term 0;
+        };
+        term -1;
+    };
+    when source_exists == 1 && source_generation == expected { term 0; };
+    term -1;
+};
+// Result generation: delete returns 0; create returns 1; updates increment.
+export defn nerfs_nodes_result_generation(kind: Int, expected: Int) -> Int {
+    when kind < 1 || kind > 6 { term -1; };
+    when expected < 0 || expected > 9223372036854775806 { term -1; };
+    when kind == 6 { term 0; };
+    when kind == 1 {
+        when expected != 0 { term -1; };
+        term node_generation_after(0);
+    };
+    when expected < 1 { term -1; };
+    term node_generation_after(expected);
+};

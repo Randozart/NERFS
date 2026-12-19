@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Launcher-assigned scope policy for the synthetic workspace broker.
+// A scope binds one workspace identity to one exact operation or exact
+// operation prefix, a deadline and a bounded use count. The host supplies
+// time and encoded identifiers; Briev owns every transition decision.
+import "glue/c.bv";
+
+// Only one launcher-issued scope cell exists per broker session.
+let scope_active: Int = 0;
+let scope_workspace_hex: String = "";
+let scope_operation_hex: String = "";
+let scope_issued_at_ns: Int = 0;
+let scope_deadline_ns: Int = 0;
+let scope_remaining_uses: Int = 0;
+let scope_prefix_mode: Int = 0;
+
+// Require time to be strictly before expiry for any positive allowance.
+defn live_until(now: Int, expiry: Int)
+    [true]
+    [(term == 0 || term == 1) && ((term == 1) == (now < expiry))] -> Int {
+    when now < expiry { term 1; };
+    term 0;
+};
+
+// Compute a deadline only inside the non-overflowing input domain.
+defn deadline_after(now: Int, ttl_ns: Int)
+    [now >= 0 && now <= 9223285636854775807 && ttl_ns > 0 && ttl_ns <= 86400000000000]
+    [term == now + ttl_ns] -> Int {
+    term now + ttl_ns;
+};
+
+// Decrement a positive use count without ever producing a negative remainder.
+defn remaining_after_use(uses: Int)
+    [uses > 0]
+    [term == uses - 1] -> Int {
+    term uses - 1;
+};
+
+// Lowercase hexadecimal is the lossless host representation of UTF-8 text.
+defn hex_char(code: Int) [true][term == true || term == false] -> Bool {
+    term (code >= 48 && code <= 57) || (code >= 97 && code <= 102);
+};
+
+// Scan a bounded hexadecimal identifier without using a String txn loop.
+defn hex_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index >= length { term 0; };
+    when !hex_char(byte_at(text, index)) { term 1; };
+    term hex_scan(text, index + 1, length);
+};
+
+defn hex_nibble(code: Int) [true][term >= 0 && term <= 15] -> Int {
+    when code >= 48 && code <= 57 { term code - 48; };
+    when code >= 97 && code <= 102 { term code - 87; };
+    term 0;
+};
+
+defn hex_byte(text: String, index: Int)
+    [true][term >= 0 && term <= 255] -> Int {
+    term hex_nibble(byte_at(text, index)) * 16 + hex_nibble(byte_at(text, index + 1));
+};
+
+// Count UTF-8 code points (leading bytes only) in validated lowercase hex.
+defn codepoint_scan(text: String, index: Int, length: Int, count: Int)
+    [true][term >= 0] -> Int {
+    when index < 0 { term 0; };
+    when index + 1 >= length { term count; };
+    let code: Int = hex_byte(text, index);
+    when (code & 192) != 128 {
+        term codepoint_scan(text, index + 2, length, count + 1);
+    };
+    term codepoint_scan(text, index + 2, length, count);
+};
+
+// Workspace and operation identifiers stay at 1..128 Unicode code points.
+defn valid_identifier_hex(text: String)
+    [true][term == true || term == false] -> Bool {
+    let length: Int = text::Length;
+    when length < 2 || length > 1024 || length % 2 != 0 { term false; };
+    when hex_scan(text, 0, length) != 0 { term false; };
+    let count: Int = codepoint_scan(text, 0, length, 0);
+    term count >= 1 && count <= 128;
+};
+
+// True only when the whole prefix matches at the start of the hex string.
+defn hex_starts_with(text: String, prefix: String)
+    [true][term == true || term == false] -> Bool {
+    let plen: Int = prefix::Length;
+    when text::Length < plen { term false; };
+    term text[0:plen] == prefix;
+};
+
+// Drop the current scope and all held identifiers.
+defn clear_scope() -> Int {
+    scope_active = 0;
+    scope_workspace_hex = "";
+    scope_operation_hex = "";
+    scope_issued_at_ns = 0;
+    scope_deadline_ns = 0;
+    scope_remaining_uses = 0;
+    scope_prefix_mode = 0;
+    term 0;
+};
+
+// Expire a configured scope at equality; return one when it was cleared.
+defn expire_scope(now: Int) -> Int {
+    when scope_active != 0 && now >= scope_deadline_ns {
+        clear_scope();
+        term 1;
+    };
+    term 0;
+};
+
+// Touch a held String so every stateful export shares one C ABI shape.
+defn touch_scope_state() -> Int {
+    when scope_workspace_hex::Length < 0 { term -1; };
+    term 0;
+};
+
+// Check the operation and deadline while ignoring remaining uses. This is
+// used for a second admission check after a use has already been reserved.
+defn allows_live(operation: String, now: Int) -> Int {
+    when now < 0 || now < scope_issued_at_ns { term 0; };
+    when expire_scope(now) == 1 { term 0; };
+    when scope_active == 0 { term 0; };
+    when scope_operation_hex != operation {
+        when scope_prefix_mode != 1 { term 0; };
+        when !hex_starts_with(operation, scope_operation_hex) { term 0; };
+    };
+    term live_until(now, scope_deadline_ns);
+};
+
+// Return one only for the allowed operation inside a live, funded scope.
+defn allows(operation: String, now: Int) -> Int {
+    when allows_live(operation, now) == 0 { term 0; };
+    when scope_remaining_uses <= 0 { term 0; };
+    term 1;
+};
+
+// Public reset for a new launcher/broker session.
+export defn nerfs_scope_reset() -> Int {
+    clear_scope();
+    term 0;
+};
+
+// Install the launcher's single scope. TTL is capped at 24 hours and the
+// clock ceiling keeps nanosecond addition inside signed 64-bit space.
+// An active scope must be revoked first; an expired one is discarded first.
+export defn nerfs_scope_issue(workspace_hex: CStr, operation_hex: CStr,
+                              now: Int, ttl_ns: Int, uses: Int,
+                              prefix: Int) -> Int {
+    when now < 0 || now > 9223285636854775807 { term -1; };
+    when ttl_ns <= 0 || ttl_ns > 86400000000000 { term -1; };
+    when uses < 1 || uses > 1024 { term -1; };
+    when prefix < 0 || prefix > 1 { term -1; };
+    when expire_scope(now) == 1 { };
+    when scope_active != 0 { term -1; };
+    let workspace: String = workspace_hex as String;
+    let operation: String = operation_hex as String;
+    when !valid_identifier_hex(workspace) { term -1; };
+    when !valid_identifier_hex(operation) { term -1; };
+    scope_workspace_hex = workspace;
+    scope_operation_hex = operation;
+    scope_issued_at_ns = now;
+    scope_deadline_ns = deadline_after(now, ttl_ns);
+    scope_remaining_uses = uses;
+    scope_prefix_mode = prefix;
+    scope_active = 1;
+    term scope_deadline_ns;
+};
+
+// Inspect the exact operation without consuming a use.
+export defn nerfs_scope_check(operation_hex: CStr, now: Int) -> Int {
+    let operation: String = operation_hex as String;
+    term allows(operation, now);
+};
+
+// Check operation and deadline only; a reserved use may bring remaining to 0.
+export defn nerfs_scope_check_live(operation_hex: CStr, now: Int) -> Int {
+    let operation: String = operation_hex as String;
+    term allows_live(operation, now);
+};
+
+// Consume one use only when the exact operation is still live and funded.
+export defn nerfs_scope_consume(operation_hex: CStr, now: Int) -> Int {
+    let operation: String = operation_hex as String;
+    when allows(operation, now) == 0 { term 0; };
+    let current_uses: Int = scope_remaining_uses;
+    when current_uses <= 0 { term 0; };
+    scope_remaining_uses = remaining_after_use(current_uses);
+    term 1;
+};
+
+// Explicit withdrawal clears the scope and all bounds.
+export defn nerfs_scope_revoke() -> Int {
+    when scope_active != 0 {
+        clear_scope();
+        term 1;
+    };
+    term 0;
+};
+
+// Expire a scope without needing an operation request.
+export defn nerfs_scope_observe(now: Int) -> Int {
+    when now < 0 { term 0; };
+    term expire_scope(now);
+};
+
+// Configured means issued, unrevoked and unexpired as of the last observation;
+// an exhausted but unexpired scope stays installed with zero remaining uses.
+export defn nerfs_scope_active() -> Int {
+    when touch_scope_state() != 0 { term -1; };
+    term scope_active;
+};
+
+export defn nerfs_scope_remaining() -> Int {
+    when touch_scope_state() != 0 { term -1; };
+    term scope_remaining_uses;
+};
+
+export defn nerfs_scope_deadline() -> Int {
+    when touch_scope_state() != 0 { term -1; };
+    term scope_deadline_ns;
+};
+
+export defn nerfs_scope_workspace() -> CStr {
+    term scope_workspace_hex as CStr;
+};
+
+export defn nerfs_scope_operation() -> CStr {
+    term scope_operation_hex as CStr;
+};
+
+export defn nerfs_scope_prefix_mode() -> Int {
+    when touch_scope_state() != 0 { term -1; };
+    term scope_prefix_mode;
+};

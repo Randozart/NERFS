@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pure audit policy: classify bounded event, decision and reason names, and
+// validate UTF-8 text encoded as lowercase hex for append-only audit records.
+import "glue/c.bv";
+
+// Lowercase hexadecimal is the lossless host representation of UTF-8 text.
+defn hex_char(code: Int) [true][term == true || term == false] -> Bool {
+    term (code >= 48 && code <= 57) || (code >= 97 && code <= 102);
+};
+
+// Scan hex digits until the declared end or the first invalid byte.
+defn hex_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index >= length { term 0; };
+    when !hex_char(byte_at(text, index)) { term 1; };
+    term hex_scan(text, index + 1, length);
+};
+
+defn hex_nibble(code: Int) [true][term >= 0 && term <= 15] -> Int {
+    when code >= 48 && code <= 57 { term code - 48; };
+    when code >= 97 && code <= 102 { term code - 87; };
+    term 0;
+};
+
+defn hex_byte(text: String, index: Int)
+    [true][term >= 0 && term <= 255] -> Int {
+    term hex_nibble(byte_at(text, index)) * 16 + hex_nibble(byte_at(text, index + 1));
+};
+
+// Continuation bytes in a UTF-8 sequence have the form 10xxxxxx.
+defn cont_byte(value: Int) [true][term == true || term == false] -> Bool {
+    term (value & 192) == 128;
+};
+
+// Return the width of one valid UTF-8 scalar at a hex byte offset, or zero.
+defn utf8_width(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 4] -> Int {
+    when index < 0 || index + 1 >= length { term 0; };
+    let first: Int = hex_byte(text, index);
+    when first < 128 { term 1; };
+    when first >= 194 && first <= 223 {
+        when index + 4 <= length && cont_byte(hex_byte(text, index + 2)) { term 2; };
+        term 0;
+    };
+    when first >= 224 && first <= 239 {
+        when index + 6 > length { term 0; };
+        let second: Int = hex_byte(text, index + 2);
+        let third: Int = hex_byte(text, index + 4);
+        when !cont_byte(second) || !cont_byte(third) { term 0; };
+        when first == 224 && (second < 160 || second > 191) { term 0; };
+        when first == 237 && (second < 128 || second > 159) { term 0; };
+        term 3;
+    };
+    when first >= 240 && first <= 244 {
+        when index + 8 > length { term 0; };
+        let second: Int = hex_byte(text, index + 2);
+        let third: Int = hex_byte(text, index + 4);
+        let fourth: Int = hex_byte(text, index + 6);
+        when !cont_byte(second) || !cont_byte(third) || !cont_byte(fourth) { term 0; };
+        when first == 240 && (second < 144 || second > 191) { term 0; };
+        when first == 244 && (second < 128 || second > 143) { term 0; };
+        term 4;
+    };
+    term 0;
+};
+
+// Count UTF-8 scalar values while enforcing an inclusive codepoint ceiling.
+defn utf8_count_loop(text: String, index: Int, length: Int, count: Int, ceiling: Int)
+    [true][term >= -1] -> Int {
+    when count > ceiling { term -1; };
+    when index >= length { term count; };
+    let width: Int = utf8_width(text, index, length);
+    when width == 0 { term -1; };
+    term utf8_count_loop(text, index + width * 2, length, count + 1, ceiling);
+};
+
+// Validate lowercase hex, UTF-8 structure, and a bounded codepoint count.
+defn valid_utf8_hex(text: String, minimum: Int, maximum: Int)
+    [true][term == true || term == false] -> Bool {
+    when minimum < 0 || maximum < minimum || maximum > 256 { term false; };
+    let length: Int = text::Length;
+    when length % 2 != 0 || length > 2048 { term false; };
+    when hex_scan(text, 0, length) != 0 { term false; };
+    let count: Int = utf8_count_loop(text, 0, length, 0, maximum);
+    term count >= minimum && count <= maximum;
+};
+
+// Classify the fixed audit event vocabulary from lowercase hex.
+defn event_name_code(token: String)
+    [true][term >= 0 && term <= 9] -> Int {
+    term match token {
+        "6772616e74" => 1,               // grant
+        "70726f706f7365" => 2,           // propose
+        "617070726f7665" => 3,           // approve
+        "7265766f6b65" => 4,             // revoke
+        "636f6d6d6974" => 5,             // commit
+        "64656e79" => 6,                 // deny
+        "646973636f6e6e656374" => 7,     // disconnect
+        "657870697265" => 8,             // expire
+        "7265636f766572" => 9,           // recover
+        _ => 0,
+    };
+};
+
+// Classify the fixed audit decision vocabulary from lowercase hex.
+defn decision_name_code(token: String)
+    [true][term >= 0 && term <= 5] -> Int {
+    term match token {
+        "616c6c6f776564" => 1,           // allowed
+        "64656e696564" => 2,             // denied
+        "7265636f72646564" => 3,         // recorded
+        "7265636f7665726564" => 4,       // recovered
+        "6661696c6564" => 5,             // failed
+        _ => 0,
+    };
+};
+
+// Classify the fixed audit reason vocabulary from lowercase hex.
+defn reason_name_code(token: String)
+    [true][term >= 0 && term <= 8] -> Int {
+    term match token {
+        "6e6f6e65" => 1,                 // none
+        "756e617070726f766564" => 2,     // unapproved
+        "65787069726564" => 3,           // expired
+        "646973636f6e6e6563746564" => 4, // disconnected
+        "7265766f6b6564" => 5,           // revoked
+        "636f6e666c696374" => 6,         // conflict
+        "696e76616c6964" => 7,           // invalid
+        "6c6f7374" => 8,                 // lost
+        _ => 0,
+    };
+};
+
+// Validate one UTF-8 text field and return one when accepted.
+export defn nerfs_audit_text_ok(text_hex: CStr, minimum: Int, maximum: Int) -> Int {
+    let text: String = text_hex as String;
+    when valid_utf8_hex(text, minimum, maximum) { term 1; };
+    term 0;
+};
+
+// Return the event code (1..9) or zero when the event is not permitted.
+export defn nerfs_audit_event_code(event_hex: CStr) -> Int {
+    let token: String = event_hex as String;
+    term event_name_code(token);
+};
+
+// Return the decision code (1..5) or zero when the decision is not permitted.
+export defn nerfs_audit_decision_code(decision_hex: CStr) -> Int {
+    let token: String = decision_hex as String;
+    term decision_name_code(token);
+};
+
+// Return the reason code (1..8) or zero when the reason is not permitted.
+export defn nerfs_audit_reason_code(reason_hex: CStr) -> Int {
+    let token: String = reason_hex as String;
+    term reason_name_code(token);
+};
