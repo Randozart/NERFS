@@ -19,6 +19,16 @@ carry distinct fixture IDs. In leased mode, the adapter links four compiled
 Briev policy functions and tracks one lease per mount. Absinthe can select and supervise the mount after passage. Standalone CLI
 options also select either graph for testing.
 
+[briev/workspace.bv](../../briev/workspace.bv) compiles to a shared policy
+library for the synthetic workspace. Briev owns the broker's one-proposal
+lifecycle, approval binding, 60-second pending and commit timers, connection
+withdrawal and one-shot commit state. It also owns record-request validation,
+generation increments and replay/conflict decisions. Python supplies the
+host facts: kernel-authenticated Unix peer tokens, liveness observations,
+CLOCK_BOOTTIME readings, JSON adaptation and SQLite transactions. The
+numeric boundary contracts are verified; string scans and stateful C ABI
+exports are exercised through the compiled-library and VM tests.
+
 ### Filesystem milestones
 
 | Milestone | Acceptance |

@@ -202,6 +202,17 @@ def verify_installed_client(path, binary, operator):
             {"generation": 2})
 
 
+def verify_repeated_sigint(path, binary):
+    """Require two back-to-back interrupts to leave a clean exit status."""
+    with subprocess.Popen([binary, path, "--client-uid", "1"]) as process:
+        with ready(path / "operator.sock", process) as conn:
+            conn.close()
+        process.send_signal(signal.SIGINT)
+        process.send_signal(signal.SIGINT)
+        if process.wait(timeout=15) != 0:
+            raise RuntimeError("repeated interrupt did not exit cleanly")
+
+
 def main(binary):
     """Keep disposable state and both broker lifetimes inside the test."""
     with tempfile.TemporaryDirectory(prefix="nerfs-broker-") as work:
@@ -225,6 +236,7 @@ def main(binary):
             require(exchange(operator, {"command": "receipt", "operation": "restart"}),
                     {"generation": None})
             verify_installed_client(path, binary, operator)
+        verify_repeated_sigint(path, binary)
     print("Broker kernel peer identity, approval, revocation, disconnect and restart passed.")
 
 

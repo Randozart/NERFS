@@ -7,6 +7,17 @@ The broker alone opens the SQLite database. The lab deployment assumes
 the operator controls the parent directory and runs the client under a
 dedicated UID. All processes under that UID can reach the client socket.
 
+The authorization state machine is compiled Briev in
+[briev/workspace.bv](../../briev/workspace.bv), loaded as
+`libnerfs-workspace.so`. Briev owns the empty/pending/approved/committing
+phases, request numbering, exact request and payload retention, the 60-second
+pending and approval deadlines, owner/approver binding and one-shot commit
+consumption. Python only assigns positive connection tokens, reads
+CLOCK_BOOTTIME, reports whether bound sockets remain open and adapts the JSON
+protocol. `make test` builds and exercises the shared policy through its C
+ABI, including boundary expiry, wrong-peer, revocation, disconnect and replay
+cases.
+
 Create a new mode 0711 state directory under an operator-controlled,
 traversable parent. Start the server and then open the operator console
 as the same account. For example, with a dedicated lab client UID of
@@ -52,10 +63,11 @@ unclean exit, the operator must confirm the old broker is gone before
 removing leftover socket files. The private database remains in place.
 Restart begins with no approvals.
 
-This milestone exercises local UID separation for one synthetic
-record. The remaining production boundaries include launcher-assigned
-workspace origin, device-bound identity, independent recovery and an
-operator surface outside the untrusted guest.
+This milestone exercises local UID separation and a Briev-owned
+authorization/record-policy core for one synthetic record. The remaining
+production boundaries include launcher-assigned workspace origin,
+device-bound identity, independent recovery and an operator surface outside
+the untrusted guest.
 
 ## Repeat the separate-UID test
 

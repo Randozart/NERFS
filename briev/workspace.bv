@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Shared workspace policy: one synthetic proposal lifecycle and record
+// generation decisions. Python owns sockets, JSON, clocks and SQLite facts;
+// this module decides whether those facts authorize a transition.
+import "glue/c.bv";
+
+// Broker lifecycle phases. A committed proposal is consumed before storage.
+let state_phase: Int = 0;       // 0 empty, 1 pending, 2 approved, 3 committing
+let state_serial: Int = 0;      // request numbers are monotonic per broker run
+let hold_request: Int = 0;
+let hold_owner: Int = 0;
+let hold_approver: Int = 0;
+let hold_expected: Int = 0;
+let hold_deadline: Int = 0;     // pending limit in phase 1, lease limit afterward
+let hold_operation: String = "";
+let hold_payload: String = "";
+
+// Host clocks pass CLOCK_BOOTTIME nanoseconds.
+let pending_ns: Int = 60000000000;
+let max_generation: Int = 9223372036854775806;
+
+// A commit is authorized strictly before its lease deadline.
+defn live_gate(now: Int, expiry: Int)
+    [true]
+    [(term == 0 || term == 1) && ((term == 1) == (now < expiry))] -> Int {
+    when now < expiry { term 1; };
+    term 0;
+};
+
+// Return the one-shot result generation without permitting overflow.
+defn generation_after(expected: Int)
+    [expected >= 0 && expected <= 9223372036854775806]
+    [term == expected + 1] -> Int {
+    term expected + 1;
+};
+
+// A lease starts at the approved instant and never extends on activity.
+defn lease_after(now: Int)
+    [now >= 0 && now <= 9223371976854775807]
+    [term == now + 60000000000] -> Int {
+    term now + 60000000000;
+};
+
+// Lowercase hexadecimal is the lossless host representation of raw bytes.
+defn hex_char(code: Int) [true][term == true || term == false] -> Bool {
+    term (code >= 48 && code <= 57) || (code >= 97 && code <= 102);
+};
+
+// Scan hex digits until the declared end or the first non-hex byte.
+defn hex_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index >= length { term 0; };
+    when !hex_char(byte_at(text, index)) { term 1; };
+    term hex_scan(text, index + 1, length);
+};
+
+// A payload is at most 4096 bytes, encoded as 8192 lowercase hex digits.
+defn valid_payload_hex(text: String)
+    [true][term == true || term == false] -> Bool {
+    let length: Int = text::Length;
+    when length % 2 != 0 || length > 8192 { term false; };
+    term hex_scan(text, 0, length) == 0;
+};
+
+defn hex_nibble(code: Int) [true][term >= 0 && term <= 15] -> Int {
+    when code >= 48 && code <= 57 { term code - 48; };
+    when code >= 97 && code <= 102 { term code - 87; };
+    term 0;
+};
+
+defn hex_byte(text: String, index: Int)
+    [true][term >= 0 && term <= 255] -> Int {
+    term hex_nibble(byte_at(text, index)) * 16 + hex_nibble(byte_at(text, index + 1));
+};
+
+// Count UTF-8 code points from the leading nibbles of a validated hex string.
+// The Python boundary encodes operation IDs as UTF-8 hex, so this preserves
+// the original 1..128 character operation-ID limit exactly.
+defn codepoint_scan(text: String, index: Int, length: Int, count: Int)
+    [true][term >= 0] -> Int {
+    when index < 0 { term 0; };
+    when index + 1 >= length { term count; };
+    let code: Int = hex_byte(text, index);
+    when (code & 192) != 128 {
+        term codepoint_scan(text, index + 2, length, count + 1);
+    };
+    term codepoint_scan(text, index + 2, length, count);
+};
+
+// Operation IDs remain 1..128 Unicode code points and never collide in hex.
+defn valid_operation_hex(text: String)
+    [true][term == true || term == false] -> Bool {
+    let length: Int = text::Length;
+    when length < 2 || length > 1024 || length % 2 != 0 { term false; };
+    when hex_scan(text, 0, length) != 0 { term false; };
+    let count: Int = codepoint_scan(text, 0, length, 0);
+    term count >= 1 && count <= 128;
+};
+
+// Public request validation, including the signed generation ceiling.
+defn valid_request_hex(operation: String, expected: Int, payload: String)
+    [true][term == true || term == false] -> Bool {
+    when expected < 0 || expected > 9223372036854775806 { term false; };
+    when !valid_operation_hex(operation) { term false; };
+    term valid_payload_hex(payload);
+};
+
+// Drop all held authority while preserving the monotonic request sequence.
+defn clear_hold() -> Int {
+    state_phase = 0;
+    hold_request = 0;
+    hold_owner = 0;
+    hold_approver = 0;
+    hold_expected = 0;
+    hold_deadline = 0;
+    hold_operation = "";
+    hold_payload = "";
+    term 0;
+};
+
+// Expire pending proposals and leases at equality.
+defn prune_time(now: Int) -> Int {
+    when state_phase != 0 && now >= hold_deadline {
+        clear_hold();
+        term 1;
+    };
+    term 0;
+};
+
+// Public reset for a new broker lifetime or test case.
+export defn nerfs_ws_reset() -> Int {
+    clear_hold();
+    state_serial = 0;
+    term 0;
+};
+
+// Every broker-state export touches a held string so the compiler gives the
+// whole lifecycle one consistent C ABI: an explicit Briev state pointer first.
+defn touch_string_state() -> Int {
+    when hold_operation::Length < 0 { term -1; };
+    term 0;
+};
+
+// Read-only projections let the socket adapter report Briev-owned state.
+export defn nerfs_ws_phase() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    term state_phase;
+};
+
+export defn nerfs_ws_request() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    term hold_request;
+};
+
+export defn nerfs_ws_owner() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    term hold_owner;
+};
+
+export defn nerfs_ws_approver() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    term hold_approver;
+};
+
+export defn nerfs_ws_expected() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    term hold_expected;
+};
+
+// Pending inspection reports zero until an operator starts the commit lease.
+export defn nerfs_ws_inspect_deadline() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    when state_phase == 0 || state_phase == 1 { term 0; };
+    term hold_deadline;
+};
+
+export defn nerfs_ws_deadline() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    term hold_deadline;
+};
+
+export defn nerfs_ws_serial() -> Int {
+    when touch_string_state() != 0 { term -1; };
+    term state_serial;
+};
+
+export defn nerfs_ws_operation() -> CStr {
+    term hold_operation as CStr;
+};
+
+export defn nerfs_ws_payload() -> CStr {
+    term hold_payload as CStr;
+};
+
+// Apply host liveness facts, then discard any expired or disconnected hold.
+// Python passes 1 only for the bound owner/approver sockets still live.
+export defn nerfs_ws_observe(now: Int, owner_open: Int, approver_open: Int) -> Int {
+    when prune_time(now) == 1 { term 1; };
+    when state_phase == 0 { term 0; };
+    when owner_open == 0 {
+        clear_hold();
+        term 1;
+    };
+    when state_phase >= 2 && approver_open == 0 {
+        clear_hold();
+        term 1;
+    };
+    term 0;
+};
+
+// Hold one validated proposal for operator inspection. A live hold blocks a
+// second proposal; an expired one is discarded before the busy decision.
+export defn nerfs_ws_propose(now: Int, owner: Int, operation_hex: CStr,
+                             expected: Int, payload_hex: CStr) -> Int {
+    when now < 0 || now > 9223371976854775807 || owner <= 0 { term -1; };
+    // An expired hold is discarded before deciding whether a new one is busy.
+    when prune_time(now) == 1 { };
+    when state_phase != 0 { term -1; };
+    let operation: String = operation_hex as String;
+    let payload: String = payload_hex as String;
+    when !valid_request_hex(operation, expected, payload) { term -1; };
+    when state_serial >= max_generation { term -1; };
+    state_serial = state_serial + 1;
+    hold_request = state_serial;
+    hold_owner = owner;
+    hold_approver = 0;
+    hold_expected = expected;
+    hold_operation = operation;
+    hold_payload = payload;
+    hold_deadline = now + pending_ns;
+    state_phase = 1;
+    term state_serial;
+};
+
+// The submitting socket can ask whether its exact proposal is approved.
+export defn nerfs_ws_status(owner: Int, request: Int, now: Int,
+                            owner_open: Int, approver_open: Int) -> Int {
+    when nerfs_ws_observe(now, owner_open, approver_open) == 1 { term -1; };
+    when state_phase == 0 || state_phase == 3 { term -1; };
+    when hold_owner != owner || hold_request != request { term -1; };
+    when state_phase == 1 { term 0; };
+    when live_gate(now, hold_deadline) == 1 { term 1; };
+    term -1;
+};
+
+// Bind the inspecting operator connection and start a fresh 60-second lease.
+export defn nerfs_ws_approve(operator: Int, request: Int, now: Int,
+                             owner_open: Int) -> Int {
+    when now < 0 || now > 9223371976854775807 || operator <= 0 { term -1; };
+    when prune_time(now) == 1 { term -1; };
+    when state_phase != 1 || hold_request != request { term -1; };
+    when owner_open == 0 {
+        clear_hold();
+        term -1;
+    };
+    hold_approver = operator;
+    hold_deadline = lease_after(now);
+    state_phase = 2;
+    term hold_deadline;
+};
+
+// Operator withdrawal clears a live pending or approved request by exact ID.
+export defn nerfs_ws_revoke(request: Int, now: Int) -> Int {
+    when prune_time(now) == 1 { term 0; };
+    when state_phase != 0 && hold_request == request {
+        clear_hold();
+        term 1;
+    };
+    term 0;
+};
+
+// Closing either bound endpoint withdraws authority; other peers are ignored.
+export defn nerfs_ws_disconnect(connection: Int) -> Int {
+    when state_phase == 0 || connection <= 0 { term 0; };
+    when hold_owner == connection || (state_phase >= 2 && hold_approver == connection) {
+        clear_hold();
+        term 1;
+    };
+    term 0;
+};
+
+// One-shot commit admission. Success arms an in-flight commit that cannot be
+// replayed by a second request; all proposal fields remain Briev-owned.
+export defn nerfs_ws_commit_begin(owner: Int, request: Int, now: Int,
+                                  owner_open: Int, approver_open: Int) -> Int {
+    when nerfs_ws_observe(now, owner_open, approver_open) == 1 { term 0; };
+    when state_phase != 2 { term 0; };
+    when hold_owner != owner || hold_request != request { term 0; };
+    when live_gate(now, hold_deadline) != 1 { term 0; };
+    state_phase = 3;
+    term 1;
+};
+
+// Recheck during the SQLite write transaction. Failure discards the armed
+// authority; Python rolls back the transaction when this returns zero.
+export defn nerfs_ws_commit_check(now: Int, owner_open: Int, approver_open: Int) -> Int {
+    when state_phase != 3 { term 0; };
+    when live_gate(now, hold_deadline) != 1 || owner_open == 0 || approver_open == 0 {
+        clear_hold();
+        term 0;
+    };
+    term 1;
+};
+
+// Clear the armed commit after storage has committed or rolled back.
+export defn nerfs_ws_commit_end() -> Int {
+    when state_phase == 3 {
+        clear_hold();
+        term 1;
+    };
+    term 0;
+};
+
+// Local console helpers use the same Briev-owned lease duration and boundary.
+export defn nerfs_ws_lease_after(now: Int) -> Int {
+    when now < 0 || now > 9223371976854775807 { term -1; };
+    term lease_after(now);
+};
+
+export defn nerfs_ws_live(now: Int, expiry: Int) -> Int {
+    term live_gate(now, expiry);
+};
+
+// Record policy: validation, deterministic next generation and replay rules.
+export defn nerfs_record_max_bytes() -> Int {
+    term 4096;
+};
+
+export defn nerfs_record_validate(operation_hex: CStr, expected: Int,
+                                  payload_hex: CStr) -> Int {
+    let operation: String = operation_hex as String;
+    let payload: String = payload_hex as String;
+    when valid_request_hex(operation, expected, payload) { term 1; };
+    term 0;
+};
+
+export defn nerfs_record_next(expected: Int) -> Int {
+    when expected < 0 || expected > 9223372036854775806 { term -1; };
+    term generation_after(expected);
+};
+
+// Decision codes: 0 apply, 1 exact replay, -1 generation conflict,
+// -2 operation ID reused with different generation or payload, -3 invalid.
+// A negative receipt generation reports that no receipt row was found.
+export defn nerfs_record_decide(expected: Int, payload_hex: CStr,
+                                current_generation: Int, receipt_generation: Int,
+                                receipt_payload_hex: CStr) -> Int {
+    when expected < 0 || expected > 9223372036854775806 { term -3; };
+    let payload: String = payload_hex as String;
+    when !valid_payload_hex(payload) { term -3; };
+    when receipt_generation >= 0 {
+        let previous: String = receipt_payload_hex as String;
+        when receipt_generation == expected + 1 && previous == payload {
+            term 1;
+        };
+        term -2;
+    };
+    when current_generation == expected { term 0; };
+    term -1;
+};

@@ -132,3 +132,21 @@ Added a separate FUSE mount for the synthetic workspace record. Writes
 remain per-handle until an explicit sync submits the exact replacement
 to the broker. The VM harness exercises the staged writable mount under
 a different guest UID from the operator.
+
+## 2026-12-19 19:39 CET
+
+Moved the synthetic workspace broker's authorization lifecycle and record
+transition policy into [briev/workspace.bv](briev/workspace.bv), compiled as a
+C-callable shared library. Briev now owns pending/approved/committing phases,
+approval binding, 60-second deadlines, connection withdrawal, one-shot commit
+rechecks, request validation and record replay/conflict decisions. Python
+adapts Unix peer tokens, clocks, JSON and SQLite transactions without keeping
+a second policy state machine. Added direct compiled-policy tests, installed
+the library beside the adapters, and staged `_ctypes`/libffi in the VM smoke.
+DeepSeek Flash supplied an independent design brief for the phase model and
+boundary test matrix. Verified with 44 tests, five workspace Briev proofs,
+staged install smoke, real 60-second broker expiry, isolated QEMU writable
+mount and Praetor. Recorded the Briev String-in-txn crash in
+[Briev #324](https://github.com/Randozart/briev-lang/issues/324) and the
+formatter comment-loss defect in
+[Briev #325](https://github.com/Randozart/briev-lang/issues/325).

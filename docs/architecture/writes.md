@@ -6,6 +6,14 @@ lease before admitting record replacements. The storage interface accepts
 bytes, an operation ID and an expected generation. There is no pathname
 in the request.
 
+[briev/workspace.bv](../../briev/workspace.bv) owns request validation, the
+4 KiB payload and 1-128 codepoint operation limits, the deterministic next
+generation and the apply/replay/conflict decision. Python reads the current
+record and receipt inside `BEGIN IMMEDIATE`, passes those raw facts to Briev,
+and performs only the SQLite update or rollback selected by the Briev result.
+The same policy library supplies the lease deadline and liveness predicate to
+the local console.
+
 ## Transaction
 
 Store the record, its generation and completed operation receipts in the

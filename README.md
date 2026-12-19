@@ -13,7 +13,7 @@ Design proposals include [rituals and the Totem](docs/architecture/rituals.md) a
 
 The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.
 
-The [Briev session trace](briev/README.md) runs all four chess journeys and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The interactive demo still uses Python.
+The [Briev session trace](briev/README.md) runs all four chess journeys and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The workspace broker and record policy compile from [briev/workspace.bv](briev/workspace.bv); the interactive demo still uses Python.
 
 ## Take a walk
 

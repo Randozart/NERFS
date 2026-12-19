@@ -32,6 +32,15 @@ Previously collected attributes remain available to clients.
 
 The mapping probe distinguishes an existing reader with a resident ledger page from new readers faulting held or newly created mappings. Resident access persisted in some runs and faulted in a later expiry run. New readers obtained no bytes. The recipe mapping was untouched before cutoff, though the recipe had been read through a descriptor. Callback tests inject expiry and withdrawal between copying and the final check. Protected storage and the interval between that check and kernel delivery remain unverified. Feed the model and Python dispatcher the same traces, including interruption, repeated commands and exact deadline equality. Compare the internal destination, lease and public reply independently. Any mismatch needs a documented decision about which contract to change before using the model as a reference.
 
+The [compiled workspace policy tests](../../test_workspace_policy.py) exercise the
+broker lifecycle and record decisions directly through the C ABI: exact
+request, owner and approver binding, pending and approval deadlines,
+connection withdrawal, one-shot commit arming and rechecking, replacement of
+an expired proposal, Unicode operation fidelity, payload limits and the
+apply/replay/conflict/reused-ID matrix. The CStr, string-scan and stateful
+export paths are runtime-tested because they remain outside the verifier's
+word model; the five numeric helper contracts are machine-proven.
+
 ### 2. Establish confinement before adding a filesystem
 
 In a disposable VM, use distinct synthetic markers for protected and mirror data. Keep the public demo fixtures identical in the separate transcript test. Start one facade and two WSL sessions. Approve a read for one workspace through a test control surface.

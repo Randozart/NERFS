@@ -6,9 +6,10 @@ import argparse
 import time
 from pathlib import Path
 
-from workspace_record import MAX_RECORD_BYTES, committed_generation, initialize, replace
-
-LEASE_NS = 60_000_000_000
+import workspace_policy as policy
+from workspace_record import (
+    MAX_RECORD_BYTES, committed_generation, initialize, replace, validate_request,
+)
 
 
 def approve(reader, terminal, database, args, length):
@@ -21,21 +22,20 @@ def approve(reader, terminal, database, args, length):
     terminal.flush()
     if reader.readline(128).strip() != "replace":
         raise PermissionError("record replacement declined")
-    return time.clock_gettime_ns(time.CLOCK_BOOTTIME) + LEASE_NS
+    return policy.lease_after(time.clock_gettime_ns(time.CLOCK_BOOTTIME))
 
 
 def replace_record(database, args):
     """Read bounded input and check the same local lease at both admission points."""
     with args.source.open("rb") as source:
         contents = source.read(MAX_RECORD_BYTES + 1)
-    if len(contents) > MAX_RECORD_BYTES:
-        raise ValueError(f"record exceeds {MAX_RECORD_BYTES} bytes")
+    validate_request(args.operation, args.expected, contents)
     tty = Path("/dev/tty")
     with tty.open("r", encoding="utf-8") as reader, tty.open("w", encoding="utf-8") as terminal:
         deadline = approve(reader, terminal, database, args, len(contents))
         return replace(
             database, args.operation, args.expected, contents,
-            lambda: time.clock_gettime_ns(time.CLOCK_BOOTTIME) < deadline,
+            lambda: policy.live(time.clock_gettime_ns(time.CLOCK_BOOTTIME), deadline) == 1,
         )
 
 

@@ -52,3 +52,20 @@ checks the lease on directory open. The root remains available to stat.
 final lease check in getattr at f1a1e97. An injected expiry during owner
 lookup allowed an in-flight reply to succeed. Requests started after
 withdrawal already failed. The callback now discards the pending result.
+
+## 2026-12-19 19:39 CET
+
+[Briev #324](https://github.com/Randozart/briev-lang/issues/324) records an
+intermittent shared-library SIGSEGV when an exported defn calls a `txn` with a
+`String` parameter that reads the string inside the transaction. The minimal
+reproducer crashed 13/40 fresh processes on the current debug compiler and
+16/40 on the release compiler. The workspace policy uses bounded recursive
+scans for string validation until the compiler defect is fixed.
+
+## 2026-12-19 19:48 CET
+
+[Briev #325](https://github.com/Randozart/briev-lang/issues/325) records that
+`brievc fmt` strips SPDX headers, doc comments and ordinary comments, and that
+`fmt --check` failed to re-parse the formatted `briev/session.bv` output under
+the parser complexity limit. The workspace policy source remains
+hand-formatted with its license and intent comments intact.

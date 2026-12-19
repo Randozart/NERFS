@@ -23,7 +23,9 @@ image on exit. The staged package remains at the path you supplied.
 
 With a complete staged install, the harness also tests the writable
 workspace mount. The broker runs under guest UID 0 and the mount and
-writer run under guest UID 1. The guest uses a temporary SQLite database.
+writer run under guest UID 1. The guest uses a temporary SQLite database. The initramfs includes the
+compiled Briev workspace policy and the `_ctypes`/libffi runtime needed to
+load it from the Python adapters.
 The test checks dirty close, operator denial, expiry, approval, a stale generation
 and the committed bytes after remount. The host needs Python with SQLite
 and standard Linux utilities including setpriv and GNU tar.

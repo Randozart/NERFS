@@ -51,9 +51,10 @@ stage_workspace() {
     copy_runtime "$(command -v dd)" dd
     copy_runtime "$binaries/nerfs-workspace-mount" nerfs-workspace-mount
     install -m4755 "$(command -v fusermount3)" "$root/usr/bin/fusermount3"
-    for module in workspace_broker.py workspace_record.py; do
+    for module in workspace_policy.py workspace_broker.py workspace_record.py; do
         install -m644 "$binaries/../libexec/nerfs/$module" "$root/usr/bin/$module"
     done
+    install -m755 "$binaries/../libexec/nerfs/libnerfs-workspace.so" "$root/usr/bin/libnerfs-workspace.so"
     ln -s workspace_broker.py "$root/usr/bin/nerfs-broker"
     chmod 755 "$root/usr/bin/workspace_broker.py"
     install -m644 fuse/smoke_record_mount.py fuse/smoke_broker.py "$root/usr/bin/"
@@ -63,7 +64,7 @@ stage_workspace() {
     tar -C "$stdlib" --exclude=site-packages --exclude=__pycache__ --exclude='config-*' -cf "$work/python.tar" .
     tar -C "$root$stdlib" -xf "$work/python.tar"
     python3 -m compileall -q -j 2 "$root$stdlib"
-    for extension in _sqlite3 _socket _json _struct select math _posixsubprocess fcntl; do
+    for extension in _sqlite3 _socket _json _struct select math _posixsubprocess fcntl _ctypes; do
         for library in "$stdlib"/lib-dynload/"$extension".*.so; do
             if [ -f "$library" ]; then
                 copy_runtime "$library" .extension

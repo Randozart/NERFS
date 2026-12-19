@@ -2,6 +2,35 @@
 
 [session.bv](session.bv) is an executable model of four configurable chess walks with either simulated gate. Each event argument produces one line. Reads print text and other events print internal position numbers for testing. Keep this output away from the simulated shell, where both destinations look alike.
 
+## Workspace policy library
+
+[workspace.bv](workspace.bv) is the compiled policy core for the synthetic
+workspace broker and record store. `make workspace-lib` builds
+`workspace.so` and `libworkspace.a` with `--verify-bodies`. The installed
+package places the shared library beside the Python adapters as
+`libnerfs-workspace.so`.
+
+All broker-state exports (`nerfs_ws_*` except `nerfs_ws_lease_after` and
+`nerfs_ws_live`) take the state pointer returned by `__briev_init_state`
+as their first C argument. The two timer helpers and the `nerfs_record_*`
+exports are pure and take no state pointer. This keeps SQLite, clocks,
+socket identity and byte encoding in the host adapter while Briev owns the
+authorization phases, deadlines, connection binding, one-shot commit
+consumption and record replay/conflict rules.
+
+The build proves five local numeric contracts: the live boundary, the
+deterministic next generation, lease arithmetic and both hexadecimal
+character classifiers. String validation, stateful phase transitions and
+CStr marshalling lie outside the verifier's word model; they are exercised
+through the compiled C ABI by [test_workspace_policy.py](../test_workspace_policy.py),
+the separate-UID broker smoke and the isolated VM mount test. A bounded
+recursive scan is used instead of a `txn` loop over a `String` parameter;
+the latter reproduced allocator corruption and is tracked in
+[Briev #324](https://github.com/Randozart/briev-lang/issues/324). Keep this
+source hand-formatted with its SPDX header and intent comments;
+[Briev #325](https://github.com/Randozart/briev-lang/issues/325) tracks
+`brievc fmt` removing comments.
+
 ## Build and run
 
 For `make test`, also install pkg-config, a C compiler, llvm-extract, Clang and libfuse3 development headers. Use the Briev source checkout with its matching release compiler and standard library. The Makefile defaults to a sibling `../briev-lang` and the writable build directory `/scratch/briev-builds/nerfs`. Override `BRIEV_ROOT`, `BRIEVC` or `BUILD_DIR` as needed. Run from the NERFS root. If the release compiler reports stale sources, rebuild it or select a current debug build with `export BRIEVC=../briev-lang/target/debug/brievc` before running both Make targets. Check the compiler freshness message before relying on its proof report.

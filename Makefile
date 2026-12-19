@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-only
-.PHONY: demo test
-demo:
-	python3 -B -m absinthe
-test:
-	python3 -B -m unittest -v
-
 BRIEV_ROOT ?= ../briev-lang
 BRIEVC ?= $(BRIEV_ROOT)/target/release/brievc
 BUILD_DIR ?= /scratch/briev-builds/nerfs
 
-.PHONY: briev
+.PHONY: demo test briev workspace-lib
+demo:
+	python3 -B -m absinthe
+test: workspace-lib
+	NERFS_WORKSPACE_LIB="$(BUILD_DIR)/workspace.so" python3 -B -m unittest -v
+
 briev:
 	"$(BRIEVC)" build briev/session.bv --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies
+
+workspace-lib: briev
+	mkdir -p "$(BUILD_DIR)"
+	@out=$$("$(BRIEVC)" build briev/workspace.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (5 own)'
 
 PREFIX ?= /usr/local
 FUSE_CFLAGS = $(shell pkg-config --cflags fuse3)
@@ -36,7 +39,7 @@ workspace-mount:
 	pkg-config --exists fuse3 json-c
 	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/workspace.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-workspace-mount"
 
-install: mirror workspace-mount
+install: mirror workspace-mount workspace-lib
 	install -Dm755 "$(BUILD_DIR)/nerfs-workspace-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-mirror" "$(DESTDIR)$(PREFIX)/bin/nerfs-mirror"
 	install -Dm755 "$(BUILD_DIR)/session" "$(DESTDIR)$(PREFIX)/bin/nerfs-trace"
@@ -50,6 +53,8 @@ install: mirror workspace-mount
 	install -Dm755 workspace_console.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_console.py"
 	ln -sfnT ../libexec/nerfs/workspace_console.py "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace"
 	install -Dm755 workspace_broker.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_broker.py"
+	install -Dm644 workspace_policy.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_policy.py"
+	install -Dm755 "$(BUILD_DIR)/workspace.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-workspace.so"
 	ln -sfnT ../libexec/nerfs/workspace_broker.py "$(DESTDIR)$(PREFIX)/bin/nerfs-broker"
 	install -Dm755 workspace_client.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_client.py"
 	ln -sfnT ../libexec/nerfs/workspace_client.py "$(DESTDIR)$(PREFIX)/bin/nerfs-client"

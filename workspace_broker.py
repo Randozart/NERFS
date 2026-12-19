@@ -1,33 +1,31 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Broker one synthetic record operation between distinct Linux accounts."""
+"""Broker synthetic record operations using Briev-owned authorization state."""
 
 import argparse
 import json
 import os
 import select
 import selectors
+import signal
 import socket
 import sqlite3
 import stat
 import struct
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
 from pathlib import Path
 
+import workspace_policy as policy
 from workspace_record import (
     GenerationConflict,
     committed_generation,
     initialize,
     replace,
     snapshot,
-    validate_request,
 )
 
 PACKET_LIMIT = 16384
-PENDING_NS = 60_000_000_000
-LEASE_NS = 60_000_000_000
 DISCONNECTED = select.POLLRDHUP | select.POLLHUP | select.POLLERR
 
 
@@ -55,121 +53,172 @@ def connected(conn):
     return not poller.poll(0)
 
 
-@dataclass
-class Proposal:
-    """Bind an exact request to the socket that submitted it."""
+class PeerRegistry:
+    """Map Briev connection tokens to live kernel-authenticated Unix peers."""
 
-    number: int
-    owner: socket.socket
-    operation: str
-    expected: int
-    contents: bytes
-    pending_until: int
-    deadline: int = 0
+    def __init__(self):
+        """Start with no accepted peer connections."""
+        self.connections = {}
+        self.by_conn = {}
+        self.next_connection = 0
 
-    approver: socket.socket | None = None
+    def attach(self, conn):
+        """Assign one positive adapter token to a kernel-authenticated peer."""
+        self.next_connection += 1
+        connection_id = self.next_connection
+        self.connections[connection_id] = conn
+        self.by_conn[id(conn)] = connection_id
+        return connection_id
 
-    def live(self):
-        """Check time and both connections at each storage admission point."""
-        return (self.approver is not None and now_ns() < self.deadline
-                and connected(self.owner) and connected(self.approver))
+    def conn_id(self, conn):
+        """Resolve the adapter token for an accepted connection."""
+        return self.by_conn.get(id(conn), 0)
 
+    def is_open(self, connection_id):
+        """Translate one adapter token into a host liveness fact for Briev."""
+        conn = self.connections.get(connection_id)
+        return 1 if conn is not None and connected(conn) else 0
 
-def matches(proposal, number):
-    """Accept only the exact integer identifier displayed by the broker."""
-    return type(number) is int and proposal.number == number
+    def open_flags(self):
+        """Read bound peer tokens from Briev and report their socket liveness."""
+        return self.is_open(policy.ws_owner()), self.is_open(policy.ws_approver())
+
+    def disconnect(self, conn):
+        """Remove one peer and let Briev withdraw any authority bound to it."""
+        connection_id = self.by_conn.pop(id(conn), 0)
+        if connection_id:
+            self.connections.pop(connection_id, None)
+            policy.ws_disconnect(connection_id)
 
 
 class Broker:
-    """Serialize approval, withdrawal and one-shot commit on one dispatcher."""
+    """Adapt Unix peers and SQLite to the compiled Briev authorization policy."""
 
     def __init__(self, database):
         """Start with no pending request or grant, regardless of past receipts."""
         self.database = database
-        self.pending = None
-        self.serial = 0
+        self.peers = PeerRegistry()
+        policy.ws_reset()
+
+    def observe(self, now):
+        """Let Briev expire authority or clear it on a disconnected endpoint."""
+        owner_open, approver_open = self.peers.open_flags()
+        policy.ws_observe(now, owner_open, approver_open)
 
     def disconnect(self, conn):
-        """Discard the connection's proposal when its endpoint closes."""
-        if self.pending is not None and conn in (self.pending.owner, self.pending.approver):
-            self.pending = None
+        """Withdraw authority bound to a connection when its endpoint closes."""
+        self.peers.disconnect(conn)
 
-    def discard_expired(self):
-        """Clear expired and disconnected proposals before dispatch."""
-        proposal = self.pending
-        if proposal is not None and (now_ns() >= (proposal.deadline or proposal.pending_until)
-                                     or not connected(proposal.owner)):
-            self.pending = None
-
-    def propose(self, conn, msg):
-        """Hold exactly one fully validated write for operator inspection."""
-        if self.pending is not None:
-            raise ValueError("another request is pending")
-        if not isinstance(msg["contents"], str):
+    def propose(self, conn, msg, now):
+        """Hold exactly one validated write for operator inspection."""
+        owner = self.peers.conn_id(conn)
+        if owner == 0:
+            raise PermissionError("connection is not attached")
+        operation = msg["operation"]
+        if not isinstance(operation, str):
+            raise ValueError("expected operation ID")
+        expected = msg["expected"]
+        if type(expected) is not int:
+            raise ValueError("expected integer generation")
+        encoded = msg["contents"]
+        if not isinstance(encoded, str):
             raise TypeError("expected hex contents")
-        contents = bytes.fromhex(msg["contents"])
-        validate_request(msg["operation"], msg["expected"], contents)
-        self.serial += 1
-        self.pending = Proposal(self.serial, conn, msg["operation"], msg["expected"], contents,
-                                now_ns() + PENDING_NS)
-        return {"request": self.serial}
+        payload_hex = bytes.fromhex(encoded).hex().encode("ascii")
+        number = policy.ws_propose(
+            now, owner, policy.encode_operation(operation), expected, payload_hex
+        )
+        if number <= 0:
+            raise ValueError("another request is pending or invalid request")
+        return {"request": number}
 
-    def owned(self, conn, msg):
-        """Resolve a request only for the socket that submitted it."""
-        proposal = self.pending
-        if proposal is None or proposal.owner is not conn or not matches(proposal, msg["request"]):
-            raise PermissionError("no matching request")
-        return proposal
-
-    def status(self, conn, msg):
+    def status(self, conn, msg, now):
         """Allow the submitting socket to wait for operator approval."""
-        return {"approved": self.owned(conn, msg).live()}
+        owner = self.peers.conn_id(conn)
+        number = msg["request"]
+        if owner == 0 or type(number) is not int:
+            raise PermissionError("no matching request")
+        owner_open, approver_open = self.peers.open_flags()
+        state = policy.ws_status(owner, number, now, owner_open, approver_open)
+        if state < 0:
+            raise PermissionError("no matching request")
+        return {"approved": state == 1}
 
     def read_snapshot(self):
         """Return the public synthetic record and its current generation."""
         generation, contents = snapshot(self.database)
         return {"generation": generation, "contents": contents.hex()}
 
-    def commit(self, conn, msg):
+    def commit_admit(self):
+        """Recheck armed authority immediately from current host facts."""
+        owner_open, approver_open = self.peers.open_flags()
+        return policy.ws_commit_check(now_ns(), owner_open, approver_open) == 1
+
+    def commit(self, conn, msg, now):
         """Consume the exact approved request and return the durable generation."""
-        proposal = self.owned(conn, msg)
-        if not proposal.live():
+        owner = self.peers.conn_id(conn)
+        number = msg["request"]
+        if owner == 0 or type(number) is not int:
+            raise PermissionError("no matching request")
+        owner_open, approver_open = self.peers.open_flags()
+        if policy.ws_commit_begin(owner, number, now, owner_open, approver_open) != 1:
             raise PermissionError("request is unapproved, expired or disconnected")
-        self.pending = None
-        generation = replace(self.database, proposal.operation, proposal.expected,
-                             proposal.contents, proposal.live)
+        operation = policy.decode_operation(policy.ws_operation())
+        contents = policy.decode_payload(policy.ws_payload())
+        expected = policy.ws_expected()
+        try:
+            generation = replace(
+                self.database, operation, expected, contents, self.commit_admit
+            )
+        finally:
+            policy.ws_commit_end()
         return {"generation": generation}
 
-    def operator(self, conn, msg):
+    def operator(self, conn, msg, now):
         """Display, approve or withdraw an exact proposal, or recover a receipt."""
         command = msg["command"]
         if command == "receipt":
             return {"generation": committed_generation(self.database, msg["operation"])}
         if command == "inspect":
             return self.inspect()
-        return self.decide(conn, command, msg["request"])
+        return self.decide(conn, command, msg["request"], now)
 
     def inspect(self):
-        """Provide the full requested operation to the trusted endpoint."""
-        proposal = self.pending
-        if proposal is None:
+        """Project the Briev-owned pending or approved request to the operator."""
+        if policy.ws_phase() == 0:
             return {"request": None}
-        return {"request": proposal.number, "operation": proposal.operation,
-                "expected": proposal.expected, "contents": proposal.contents.hex(),
-                "deadline_ns": proposal.deadline}
+        return {
+            "request": policy.ws_request(),
+            "operation": policy.decode_operation(policy.ws_operation()),
+            "expected": policy.ws_expected(),
+            "contents": policy.ws_payload().decode("ascii"),
+            "deadline_ns": policy.ws_inspect_deadline(),
+        }
 
-    def decide(self, conn, command, number):
-        """Approve once or withdraw the matching request."""
-        proposal = self.pending
-        if proposal is None or not matches(proposal, number):
+    def withdraw(self, number, now):
+        """Withdraw the exact pending or approved request through Briev policy."""
+        if policy.ws_revoke(number, now) != 1:
+            raise PermissionError("no matching request")
+        return {}
+
+    def approve_operator(self, conn, number, now):
+        """Bind the operator connection and start the Briev-owned lease."""
+        operator = self.peers.conn_id(conn)
+        if operator == 0:
+            raise PermissionError("approval unavailable")
+        owner_open, _ = self.peers.open_flags()
+        deadline = policy.ws_approve(operator, number, now, owner_open)
+        if deadline <= 0:
+            raise PermissionError("approval unavailable")
+        return {"deadline_ns": deadline}
+
+    def decide(self, conn, command, number, now):
+        """Route operator approval or withdrawal to the Briev policy."""
+        if type(number) is not int:
             raise PermissionError("no matching request")
         if command == "revoke":
-            self.pending = None
-            return {}
-        if command == "approve" and not proposal.deadline:
-            proposal.approver = conn
-            proposal.deadline = now_ns() + LEASE_NS
-            return {"deadline_ns": proposal.deadline}
+            return self.withdraw(number, now)
+        if command == "approve":
+            return self.approve_operator(conn, number, now)
         raise PermissionError("approval unavailable")
 
 
@@ -179,10 +228,11 @@ def dispatch(broker, conn, role, packet):
         if len(packet) > PACKET_LIMIT:
             raise ValueError("request too large")
         msg = json.loads(packet)
-        broker.discard_expired()
+        now = now_ns()
+        broker.observe(now)
         if role == "operator":
-            return broker.operator(conn, msg)
-        return client_command(broker, conn, msg)
+            return broker.operator(conn, msg, now)
+        return client_command(broker, conn, msg, now)
     except PermissionError:
         return {"error": "denied"}
     except GenerationConflict:
@@ -194,17 +244,17 @@ def dispatch(broker, conn, role, packet):
     return {"error": "denied"}
 
 
-def client_command(broker, conn, msg):
+def client_command(broker, conn, msg, now):
     """Route fixed synthetic record commands for the dedicated workspace UID."""
     command = msg["command"]
     if command == "snapshot":
         return broker.read_snapshot()
     if command == "propose":
-        return broker.propose(conn, msg)
+        return broker.propose(conn, msg, now)
     if command == "status":
-        return broker.status(conn, msg)
+        return broker.status(conn, msg, now)
     if command == "commit":
-        return broker.commit(conn, msg)
+        return broker.commit(conn, msg, now)
     return {"error": "denied"}
 
 
@@ -219,7 +269,7 @@ def listener(stack, selector, directory, role, uid):
     selector.register(server, selectors.EVENT_READ, (role, uid))
 
 
-def accept_peer(selector, server, role, uid):
+def accept_peer(selector, broker, server, role, uid):
     """Reject UID mismatches before reading any peer-controlled request."""
     conn, _ = server.accept()
     active = sum(key.data == (role, None) for key in selector.get_map().values())
@@ -227,6 +277,7 @@ def accept_peer(selector, server, role, uid):
         conn.close()
         return
     conn.setblocking(False)
+    broker.peers.attach(conn)
     selector.register(conn, selectors.EVENT_READ, (role, None))
 
 
@@ -273,7 +324,7 @@ def process_ready(selector, broker):
         if uid is None:
             serve_peer(selector, broker, key.fileobj, role)
         else:
-            accept_peer(selector, key.fileobj, role, uid)
+            accept_peer(selector, broker, key.fileobj, role, uid)
 
 
 def serve(directory, client_uid):
@@ -318,7 +369,9 @@ def main():
         else:
             serve(directory, args.client_uid)
     except (EOFError, KeyboardInterrupt):
-        pass
+        # A second interrupt during interpreter shutdown must not turn a
+        # clean stop into a failed process exit.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
 if __name__ == "__main__":
