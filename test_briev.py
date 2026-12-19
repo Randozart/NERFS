@@ -27,8 +27,8 @@ class SessionTrace(unittest.TestCase):
         report = build.stdout + build.stderr
         if (
             build.returncode
-            or not re.search(r"proven \(3 own\)", report)
-            or re.search(r": (step|tick_stage|remaining):", report)
+            or not re.search(r"proven \(4 own\)", report)
+            or re.search(r": (step|tick_stage|remaining|navigate):", report)
         ):
             raise AssertionError(report)
         cls.binary = (

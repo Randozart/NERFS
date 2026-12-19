@@ -4,7 +4,7 @@
 import "std/cli.bv";
 
 // Decode the public trace alphabet. Zero denotes an unrecognized event.
-defn decode(token: String) [true][term >= 0 && term <= 17] -> Int {
+defn decode(token: String) [true][term >= 0 && term <= 20] -> Int {
     when token == "wsl" { term 1; };
     when token == "glade" { term 2; };
     when token == "absh" { term 3; };
@@ -22,19 +22,27 @@ defn decode(token: String) [true][term >= 0 && term <= 17] -> Int {
     when token == "fail" { term 15; };
     when token == "tick" { term 16; };
     when token == "revoke" { term 17; };
+    when token == "still" { term 18; };
+    when token == ".." { term 19; };
+    when token == "/mnt/c" { term 20; };
     term 0;
 };
 
 // Stages 0..6 expect the next numbered event. Both 6 and 7 need north.
 // 8..10 expect east, open and pass. Only 10 can enter the cellar.
-// A wrong ritual diverts to 12, whose only destination is mirror 13.
+// A wrong ritual diverts to 12. Passage then leads only to mirror 13.
 defn step(s: Int, action: Int)
     [s >= 0 && s <= 15]
     [term >= 0 && term <= 15
      && (term != 11 || s == 11 || (s == 10 && action == 10))
      && (action != 11 || term == 0)
      && (action != 17 || term == 0)
-     && (s != 12 || term == 12 || term == 13 || term == 0)
+     && (s != 12 || term == 12 || term == 13 || term == 0 || (action == 19 && term == 1))
+     && (s != 11 || action == 11 || action == 17 || term == 11)
+     && (s != 13 || action == 11 || action == 17 || term == 13)
+     && (s != 1 || action != 20 || term == 0)
+     && (s < 2 || s > 12 || s == 5 || s == 11 || action != 19 || term == 1)
+     && (s != 5 || action < 18 || term == 0)
      && (term <= s || term == 12 || term == 13 || term == 14 || term == 15
          || (term == s + 1 && ((s <= 6 && action == s + 1) || (s >= 7 && s <= 10 && action == s))))
      && (s != 4 || action != 13 || term == 14)
@@ -43,7 +51,7 @@ defn step(s: Int, action: Int)
      && (s != 15 || action != 14 || term == 6)
      && (term != 14 || (s == 4 && action == 13))
      && (term != 15 || ((s == 14 || s == 15) && action == 6))
-     && (term != 6 || (s == 5 && action == 6) || (s == 15 && action == 14))
+     && (term != 6 || (s == 6 && (action == 18 || action == 20)) || (s == 5 && action == 6) || (s == 15 && action == 14))
      && (s < 14 || term == 0 || term == 6 || term == 15 || (term == 2 && action == 12))
      && (s != 0 || term == 0 || (action == 1 && term == 1))] -> Int {
     when action == 11 || action == 17 { term 0; };
@@ -56,6 +64,11 @@ defn step(s: Int, action: Int)
         when s == 15 && action == 14 { term 6; };
         term 0;
     };
+    // A real directory change out of the glade discards the journey.
+    when s == 1 && action == 20 { term 0; };
+    when s == 5 && action >= 18 { term 0; };
+    when s >= 2 && s <= 12 && s != 11 && action == 19 { term 1; };
+    when action == 18 || action == 20 { term s; };
     when s <= 6 && action == s + 1 { term s + 1; };
     when s <= 2 { term s; };
     // A pending key prompt consumes its answer before the adventure parser.
@@ -100,14 +113,32 @@ defn remaining(before: Int, after: Int, seconds: Int, action: Int)
     term seconds;
 };
 
+// Only the current lease selects the graph. Trace positions 16 and 17
+// identify the two stills. Never pass a position back as a ritual stage.
+defn navigate(s: Int, location: Int, action: Int)
+    [s >= 0 && s <= 15]
+    [(s != 11 || term == 11 || term == 16)
+     && (s != 13 || term == 13 || term == 17)
+     && (s == 11 || s == 13 || term == s)
+     && (action != 19 || term == s)
+     && (s != 11 || action == 19 || ((term == 16) == ((location == 16) != (action == 18))))
+     && (s != 13 || action == 19 || ((term == 17) == ((location == 17) != (action == 18))))] -> Int {
+    when action == 19 { term s; };
+    when s == 11 && ((location == 16) != (action == 18)) { term 16; };
+    when s == 13 && ((location == 17) != (action == 18)) { term 17; };
+    term s;
+};
+
+let position: Int = 0;
 let stage: Int = 0;
 let seconds_left: Int = 0;
 let cursor: Int = 1;
 
-// Consume one command or one simulated second, then publish the stage.
+// Consume one command or simulated second, then publish the trace position.
 node trace [cursor < arg_count()]
     [stage >= 0 && stage <= 15 && seconds_left >= 0 && seconds_left <= 60
-     && ((stage == 11 || stage == 13) == (seconds_left > 0))] {
+     && ((stage == 11 || stage == 13) == (seconds_left > 0))
+     && (position == stage || (stage == 11 && position == 16) || (stage == 13 && position == 17))] {
     let action: Int = decode(arg(cursor));
     let prior: Int = stage;
     when action == 16 {
@@ -115,7 +146,8 @@ node trace [cursor < arg_count()]
     };
     when action != 16 { stage = step(stage, action); };
     seconds_left = remaining(prior, stage, seconds_left, action);
-    println!(stage);
+    position = navigate(stage, position, action);
+    println!(position);
     cursor = cursor + 1;
     term;
 };
