@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// One public mirror session per single-threaded FUSE process.
+// One public room session per single-threaded FUSE process.
 #include <stdint.h>
 #include <signal.h>
 #include <time.h>
@@ -10,10 +10,10 @@ extern int64_t tick_stage(int64_t, int64_t);
 extern int64_t remaining(int64_t, int64_t, int64_t, int64_t);
 extern int64_t fixture(int64_t, int64_t, int64_t, int64_t);
 
-enum { MIRROR = 13, INNER = 17, PASS = 10, TICK = 16, REVOKE = 17 };
+enum { CELLAR = 11, MIRROR = 13, CELLAR_STILL = 16, MIRROR_STILL = 17, PASS = 10, TICK = 16, REVOKE = 17 };
 static struct {
     int enabled;
-    int64_t stage, seconds;
+    int64_t room, stage, seconds;
     struct timespec start;
 } lease;
 static volatile sig_atomic_t withdrawn;
@@ -24,24 +24,29 @@ static void withdraw(int signo) {
     withdrawn = 1;
 }
 
-// Replay the same early passage as the fixture generator, once per mount.
-static int begin_mirror(struct timespec now) {
+// Replay the checked build-time passage for the selected public graph.
+static int begin_room(struct timespec now, int64_t room) {
     int64_t s = 0;
-    const int events[] = {1, 2, 3, PASS};
-    for (size_t i = 0; i < sizeof(events)/sizeof(events[0]); ++i) {
+    const int mirror[] = {1, 2, 3, PASS};
+    const int cellar[] = {1, 2, 3, 4, 5, 6, 7, 7, 8, 9, PASS};
+    if (room != MIRROR && room != CELLAR) return -EINVAL;
+    const int *events = room == MIRROR ? mirror : cellar;
+    size_t count = room == MIRROR ? sizeof(mirror)/sizeof(*mirror) : sizeof(cellar)/sizeof(*cellar);
+    for (size_t i = 0; i < count; ++i) {
         int64_t next = step(s, events[i], 1);
         lease.seconds = remaining(s, next, lease.seconds, events[i]);
         s = next;
     }
     lease.enabled = 1;
+    lease.room = room;
     lease.stage = s;
     lease.start = now;
-    return s == MIRROR && lease.seconds == 60 ? 0 : -EACCES;
+    return s == room && lease.seconds == 60 ? 0 : -EACCES;
 }
 
 // Replay at most 60 ticks. Anchor every boundary to the original passage.
-static int advance_mirror(struct timespec now) {
-    if (lease.stage != MIRROR) return -EACCES;
+static int advance_room(struct timespec now) {
+    if (lease.stage != lease.room) return -EACCES;
     if (withdrawn || now.tv_sec < lease.start.tv_sec ||
         (now.tv_sec == lease.start.tv_sec && now.tv_nsec < lease.start.tv_nsec)) {
         lease.stage = step(lease.stage, REVOKE, 1);
@@ -55,7 +60,7 @@ static int advance_mirror(struct timespec now) {
         lease.stage = tick_stage(prior, lease.seconds);
         lease.seconds = remaining(prior, lease.stage, lease.seconds, TICK);
     }
-    return lease.stage == MIRROR && lease.seconds > 0 ? 0 : -EACCES;
+    return lease.stage == lease.room && lease.seconds > 0 ? 0 : -EACCES;
 }
 
 // Suspend counts against the deadline. A clock failure permanently closes access.
@@ -63,14 +68,20 @@ static int check_lease(void) {
     if (!lease.enabled) return 0;
     struct timespec now = {0};
     if (clock_gettime(CLOCK_BOOTTIME, &now)) withdrawn = 1;
-    return advance_mirror(now);
+    return advance_room(now);
 }
 
-// Select only mirror resources, including for previously opened handles.
+// Require both the resource's graph and its node to match the live lease.
 static int authorize_file(const char *data) {
     if (!lease.enabled) return 0;
     if (check_lease()) return -EACCES;
-    int root = data == ledger;
-    int64_t id = fixture(lease.stage, root ? MIRROR : INNER, lease.seconds, root ? 26 : 27);
-    return id == (root ? 1313 : 1317) ? 0 : -EACCES;
+    if (data == ledger)
+        return fixture(lease.stage, MIRROR, lease.seconds, 26) == 1313 ? 0 : -EACCES;
+    if (data == recipe)
+        return fixture(lease.stage, MIRROR_STILL, lease.seconds, 27) == 1317 ? 0 : -EACCES;
+    if (data == cellar_ledger)
+        return fixture(lease.stage, CELLAR, lease.seconds, 26) == 1111 ? 0 : -EACCES;
+    if (data == cellar_recipe)
+        return fixture(lease.stage, CELLAR_STILL, lease.seconds, 27) == 1116 ? 0 : -EACCES;
+    return -EACCES;
 }

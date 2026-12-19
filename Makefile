@@ -45,6 +45,6 @@ smoke-install:
 	stage=$$(mktemp -d "$${TMPDIR:-/tmp}/nerfs-stage.XXXXXX"); \
 	trap 'rm -rf -- "$$stage"' EXIT; \
 	$(MAKE) install DESTDIR="$$stage"; \
-	for mode in static revoke expire; do \
+	for mode in static revoke expire cellar-revoke cellar-expire; do \
 		python3 -B fuse/smoke.py "$$stage$(PREFIX)/bin/nerfs-mirror" "$$mode"; \
 	done

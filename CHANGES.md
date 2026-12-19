@@ -84,3 +84,9 @@ including the root metadata exception used for cleanup.
 
 Added `make smoke-install` to stage the package and run the static,
 withdrawal and expiry checks against the installed mirror.
+
+## 2026-12-19 17:41 CET
+
+The FUSE adapter can mount a leased synthetic cellar as well as the mirror.
+The build checks both Briev traces and gives each graph independent fixture
+IDs. The staged smoke target covers both graphs through both cutoffs.

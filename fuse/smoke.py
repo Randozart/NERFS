@@ -98,10 +98,12 @@ def await_mount(root, process):
 def main():
     """Mount only the test process's mirror and detach it even on failure."""
     binary = Path(sys.argv[1]).resolve(strict=True)
-    mode = sys.argv[2] if len(sys.argv) > 2 else "static"
-    if mode not in ("static", "expire", "revoke"):
-        raise ValueError("use static, expire or revoke")
-    options = [] if mode == "static" else ["--live"]
+    scenario = sys.argv[2] if len(sys.argv) > 2 else "static"
+    cellar = scenario.startswith("cellar-")
+    mode = scenario.removeprefix("cellar-")
+    if scenario not in ("static", "expire", "revoke", "cellar-expire", "cellar-revoke"):
+        raise ValueError("use static, expire, revoke, cellar-expire or cellar-revoke")
+    options = [] if mode == "static" else ["--lab-cellar" if cellar else "--live"]
     root = Path(tempfile.mkdtemp(prefix="nerfs-mount-"))
     process = subprocess.Popen([binary, *options, root], cwd=root.parent)
     try:
@@ -115,7 +117,7 @@ def main():
             process.terminate()
         process.wait(timeout=15)
         root.rmdir()
-    print(f"{mode} mirror checks and unmount passed.")
+    print(f"{scenario} filesystem checks and unmount passed.")
 
 
 if __name__ == "__main__":

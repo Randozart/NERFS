@@ -1,19 +1,24 @@
 # NERFS — Non-Euclidean Reactive File System
 
-The Linux prototype mounts a **read-only synthetic mirror**. The build runs the
-compiled Briev trace through an early passage into the mirror. It checks the
-room identifiers and embeds the resulting ledger and recipe in a libfuse3
-executable. The mount never executes a shell or reads files from a backing tree.
+The Linux prototype mounts read-only synthetic graphs. The build runs two
+checked Briev journeys and embeds their ledger and recipe in a libfuse3
+executable. Both graphs present the same paths and public text. Their
+internal graph and fixture IDs differ.
 
-The default mount is static. The optional **live mirror** adds a single
-60-second lease to the same public bytes. Neither mode provides real
-authentication, a protected backing store or a write path. Anyone with
-the program can mount another copy or read the embedded fixtures.
+| Invocation | View |
+| --- | --- |
+| `nerfs-mirror MOUNTPOINT` | Static mirror |
+| `nerfs-mirror --live MOUNTPOINT` | Mirror with a 60-second lease |
+| `nerfs-mirror --lab-cellar MOUNTPOINT` | Cellar with a 60-second lease |
 
-## Live mirror
+Both leased modes replay a built-in Briev journey. Anyone who can run the
+program can select either public graph. The lab accepts no credentials or
+backing directory and serves only embedded fixtures.
 
-For manual use, pass `--live` before the empty mountpoint. The foreground
-daemon creates a new Briev mirror session at startup. The timer starts
+## Leased mounts
+
+For manual use, pass one of the lease options before the empty mountpoint.
+The foreground daemon creates a new Briev session at startup. The timer starts
 before mounting. Activity never renews it. Send SIGUSR1 to that live
 daemon to withdraw early. The next callback observes the withdrawal.
 After closure, unmount with fusermount3 as shown below.
@@ -21,7 +26,7 @@ After closure, unmount with fusermount3 as shown below.
 The build extracts the scalar functions step, tick_stage, remaining and
 fixture from the same LLVM IR as the trace. The single-threaded adapter
 uses Linux CLOCK_BOOTTIME so elapsed time includes suspend. It advances
-the Briev countdown on demand, checks the mirror fixture ID on opens and
+the Briev countdown on demand, checks the graph and fixture ID on opens and
 reads, and checks time again before returning bytes. Live opens use
 direct I/O to bypass the file page cache. Entry and attribute timeouts
 are zero. After closure, ordinary file reads, directory opens and
@@ -73,9 +78,10 @@ make smoke-install
 ```
 
 The target uses a private staging directory under TMPDIR or /tmp and removes
-it on exit. It runs the static, withdrawal and expiry checks with the staged
-binary. Each check creates and detaches its own temporary mount using
-/dev/fuse and fusermount3. Allow just over one minute for lease expiry.
+it on exit. It runs the static check and tests withdrawal and expiry on both
+leased graphs with the staged binary. Each check creates and detaches its own
+temporary mount using /dev/fuse and fusermount3. Allow just over two minutes
+for the two expiry checks.
 
 To keep a staged copy for inspection, supply your own DESTDIR.
 

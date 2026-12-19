@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Read-only Linux view of the public, synthetic Briev mirror.
+// Read-only Linux view of the public, synthetic Briev graphs.
 #define FUSE_USE_VERSION 31
 #include <fuse.h>
 #include <errno.h>
@@ -12,8 +12,8 @@
 
 // Resolve only the two literal regular files in this immutable image.
 static const char *content(const char *path) {
-    if (!strcmp(path, "/ledger")) return ledger;
-    if (!strcmp(path, "/still/recipe")) return recipe;
+    if (!strcmp(path, "/ledger")) return lease.room == CELLAR ? cellar_ledger : ledger;
+    if (!strcmp(path, "/still/recipe")) return lease.room == CELLAR ? cellar_recipe : recipe;
     return NULL;
 }
 
@@ -116,15 +116,17 @@ static int read_file(const char *path, char *buf, size_t size, off_t off,
 #ifndef NERFS_CALLBACK_TEST
 // Pin a foreground, owner-only, read-only view with no pass-through options.
 int main(int argc, char **argv) {
-    int live = argc == 3 && !strcmp(argv[1], "--live");
+    int mirror = argc == 3 && !strcmp(argv[1], "--live");
+    int cellar = argc == 3 && !strcmp(argv[1], "--lab-cellar");
+    int live = mirror || cellar;
     if ((!live && argc != 2) || !argv[argc-1][0] || argv[argc-1][0] == '-') {
-        fprintf(stderr, "Usage: nerfs-mirror [--live] MOUNTPOINT\n");
+        fprintf(stderr, "Usage: nerfs-mirror [--live | --lab-cellar] MOUNTPOINT\n");
         return 2;
     }
     if (live) {
         struct timespec now;
         if (signal(SIGUSR1, withdraw) == SIG_ERR || clock_gettime(CLOCK_BOOTTIME, &now)
-            || begin_mirror(now)) return 1;
+            || begin_room(now, cellar ? CELLAR : MIRROR)) return 1;
     }
     const struct fuse_operations ops = {
         .getattr = attributes, .opendir = open_directory,

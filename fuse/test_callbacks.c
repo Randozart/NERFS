@@ -36,7 +36,7 @@ static void check_metadata(enum interruption event, const char *path) {
     memset(&empty, 0, sizeof(empty));
     withdrawn = 0;
     assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
-    assert(begin_mirror(now) == 0);
+    assert(begin_room(now, MIRROR) == 0);
     pending = event;
     assert(attributes(path, &result, NULL) == -EACCES);
     assert(pending == NONE && lease.stage == 0);
@@ -57,7 +57,7 @@ static void check_interruption(enum interruption event) {
     struct timespec now;
     char buf[] = "xxxx";
     assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
-    assert(begin_mirror(now) == 0);
+    assert(begin_room(now, MIRROR) == 0);
     pending = event;
     assert(read_file("/ledger", buf, 3, 0, NULL) == -EACCES);
     assert(pending == NONE && lease.stage == 0 && lease.seconds == 0);
@@ -90,14 +90,14 @@ static void check_namespace(enum interruption event) {
     char target[] = "xxxx";
     withdrawn = 0;
     assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
-    assert(begin_mirror(now) == 0);
+    assert(begin_room(now, MIRROR) == 0);
     assert(open_directory("/", NULL) == 0);
     pending = event;
     assert(entries("/still", &name, interrupt_fill, 2, NULL, 0) == -EACCES);
     assert(name && !strcmp(name, "recipe") && pending == NONE);
     assert(open_directory("/", NULL) == -EACCES);
     withdrawn = 0;
-    assert(begin_mirror(now) == 0);
+    assert(begin_room(now, MIRROR) == 0);
     pending = event;
     assert(follow("/still/still", target, 3) == -EACCES);
     assert(pending == NONE && !memcmp(target, "\0\0\0x", 4));
@@ -123,14 +123,14 @@ static void check_tree(void) {
 // Check exact boundaries with an injected boot clock and real Briev functions.
 static void check_deadline(void) {
     struct timespec start = {100, 500};
-    assert(begin_mirror(start) == 0);
-    assert(advance_mirror((struct timespec){160, 499}) == 0);
+    assert(begin_room(start, MIRROR) == 0);
+    assert(advance_room((struct timespec){160, 499}) == 0);
     assert(lease.seconds == 1);
-    assert(advance_mirror((struct timespec){160, 500}) == -EACCES);
+    assert(advance_room((struct timespec){160, 500}) == -EACCES);
     assert(lease.seconds == 0 && lease.stage == 0);
-    assert(advance_mirror(start) == -EACCES);
-    assert(begin_mirror(start) == 0);
-    assert(advance_mirror((struct timespec){9999, 0}) == -EACCES);
+    assert(advance_room(start) == -EACCES);
+    assert(begin_room(start, MIRROR) == 0);
+    assert(advance_room((struct timespec){9999, 0}) == -EACCES);
 }
 
 // Verify direct I/O, repeated reads and withdrawal through an open handle.
@@ -139,13 +139,30 @@ static void check_withdrawal(void) {
     struct fuse_file_info fi = {0};
     char buf[10];
     assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
-    assert(begin_mirror(now) == 0);
+    assert(begin_room(now, MIRROR) == 0);
     assert(open_file("/ledger", &fi) == 0 && fi.direct_io);
     assert(read_file("/ledger", buf, 1, 0, &fi) == 1);
     withdraw(SIGUSR1);
     assert(read_file("/ledger", buf, 1, 1, &fi) == -EACCES);
     assert(open_file("/still/recipe", &fi) == -EACCES);
     assert(entries("/", NULL, capture, 2, NULL, 0) == -EACCES);
+}
+
+// Check graph selection and reject fixture pointers from the other graph.
+static void check_cellar(void) {
+    struct timespec now;
+    struct fuse_file_info fi = {0};
+    assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
+    withdrawn = 0;
+    assert(begin_room(now, CELLAR) == 0 && lease.stage == CELLAR);
+    assert(content("/ledger") == cellar_ledger && content("/still/recipe") == cellar_recipe);
+    assert(authorize_file(ledger) == -EACCES && authorize_file(recipe) == -EACCES);
+    assert(open_file("/ledger", &fi) == 0 && fi.direct_io);
+    assert(open_file("/still/recipe", &fi) == 0);
+    assert(advance_room((struct timespec){now.tv_sec + 60, now.tv_nsec}) == -EACCES);
+    assert(begin_room(now, MIRROR) == 0);
+    assert(authorize_file(cellar_ledger) == -EACCES);
+    assert(authorize_file(cellar_recipe) == -EACCES);
 }
 
 // Confirm that modification flags and out-of-range reads cannot expose data.
@@ -178,5 +195,6 @@ int main(void) {
         check_metadata(EXPIRE, paths[i]);
         check_metadata(REVOKE_NOW, paths[i]);
     }
+    check_cellar();
     return 0;
 }

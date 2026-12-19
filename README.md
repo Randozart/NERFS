@@ -2,9 +2,10 @@
 
 > Indulge the Absinthe.
 
-[Install the Linux filesystem](fuse/README.md) to mount a read-only synthetic mirror.
-The Briev trace supplies the mirror fixtures at build time. The optional [live mirror](fuse/README.md#live-mirror) checks a 60-second Briev lease on open and read. The interactive
-Absinthe simulator remains separate from the mount.
+[Install the Linux filesystem](fuse/README.md) to mount either synthetic graph.
+Briev supplies the fixtures and checks the graph, resource and 60-second lease
+in live mode. Each graph presents the same paths. The interactive Absinthe
+simulator currently runs separately from the mount.
 
 Read the [architecture overview](docs/architecture/README.md), [threat model](docs/architecture/security.md) and [evaluation plan](docs/architecture/evaluation.md).
 
