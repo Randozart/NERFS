@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Normalized events for the default knight and both synthetic gates.
+// Normalized events for the four chess pieces and both synthetic gates.
 // Trace stage numbers are test observations, never authorization decisions.
 import "std/cli.bv";
 import "std/string.bv";
@@ -12,8 +12,7 @@ defn decode(token: String) [true][term >= 0 && term <= 28] -> Int {
     when token == "greet" { term 4; };
     when token == "take" { term 5; };
     when token == "mash" { term 6; };
-    when token == "north" { term 7; };
-    when token == "east" { term 8; };
+
     when token == "open" { term 9; };
     when token == "pass" { term 10; };
     when token == "leave" { term 11; };
@@ -37,12 +36,56 @@ defn decode(token: String) [true][term >= 0 && term <= 28] -> Int {
     term 0;
 };
 
-// Stages 0..6 expect the next numbered event. Both 6 and 7 need north.
-// 8..10 expect east, open and pass. Only 10 can enter the cellar.
-// A wrong ritual diverts to 12. Passage then leads only to mirror 13.
-defn step(s: Int, action: Int)
-    [s >= 0 && s <= 15]
-    [term >= 0 && term <= 15
+// Cardinal numbers run clockwise. Zero denotes a non-direction.
+defn bearing(token: String) [true][term >= 0 && term <= 4] -> Int {
+    when token == "north" { term 1; };
+    when token == "east" { term 2; };
+    when token == "south" { term 3; };
+    when token == "west" { term 4; };
+    term 0;
+};
+
+// Convert absolute directions into the two legal relative moves.
+// A nonmatching direction is a wrong action, never an inspection.
+defn relative(direction: Int, facing: Int, turn: Int)
+    [true]
+    [(term == 0 || term == 7 || term == 8)
+     && ((term == 7) == (direction >= 1 && direction <= 4 && direction == facing))
+     && ((term == 8) == (facing >= 1 && facing <= 4 && direction >= 1 && direction <= 4
+         && ((turn == 1 && (direction == facing + 1 || direction == facing - 3))
+         || (turn == -1 && (direction == facing - 1 || direction == facing + 3)))))] -> Int {
+    when direction < 1 || direction > 4 || facing < 1 || facing > 4 { term 0; };
+    when direction == facing { term 7; };
+    when turn == 1 && (direction == facing + 1 || direction == facing - 3) { term 8; };
+    when turn == -1 && (direction == facing - 1 || direction == facing + 3) { term 8; };
+    term 0;
+};
+
+// Map a piece and current walking stage to the next relative move.
+// 1 knight FFS, 2 rook FFF, 3 bishop FSFS, 4 pawn F.
+// Stage 18 is the bishop's extra step before the common final leg.
+defn expected_move(piece: Int, s: Int)
+    [true]
+    [(term == 0 || term == 7 || term == 8)
+     && ((term == 7) == ((s == 6 && piece >= 1 && piece <= 4)
+         || (s == 7 && (piece == 1 || piece == 2 || piece == 3))
+         || (s == 8 && piece == 2)))
+     && ((term == 8) == ((s == 18 && piece == 3)
+         || (s == 8 && (piece == 1 || piece == 3))))] -> Int {
+    when piece < 1 || piece > 4 { term 0; };
+    when s == 6 { term 7; };
+    when s == 18 && piece == 3 { term 8; };
+    when s == 7 && piece != 4 { term 7; };
+    when s == 8 && piece == 2 { term 7; };
+    when s == 8 && (piece == 1 || piece == 3) { term 8; };
+    term 0;
+};
+
+// The route adapter sends action 7 or 8 only for a matching direction.
+// The first pawn step finishes the walk. A bishop first visits stage 18.
+defn step(s: Int, action: Int, piece: Int)
+    [(s >= 0 && s <= 15) || s == 18]
+    [((term >= 0 && term <= 15) || term == 18)
      && (term != 11 || s == 11 || (s == 10 && action == 10))
      && (action != 11 || term == 0)
      && (action != 17 || term == 0)
@@ -52,22 +95,27 @@ defn step(s: Int, action: Int)
      && (s != 1 || action != 20 || term == 0)
      && (s < 2 || s > 12 || s == 5 || s == 11 || action != 19 || term == 1)
      && (s != 5 || action < 18 || term == 0)
+     && (term != 9 || s == 9 || (s == 6 && piece == 4 && action == 7)
+         || (s == 8 && ((piece == 2 && action == 7) || ((piece == 1 || piece == 3) && action == 8))))
+     && (term != 18 || (s == 6 && piece == 3 && action == 7) || (s == 18 && (action == 18 || action == 20)))
+     && (s != 18 || term == 18 || term == 12 || term == 13 || term == 0 || (action == 8 && term == 7) || (action == 19 && term == 1))
      && (term <= s || term == 12 || term == 13 || term == 14 || term == 15
-         || (term == s + 1 && ((s <= 6 && action == s + 1) || (s >= 7 && s <= 10 && action == s))))
+         || (s == 6 && action == 7 && ((term == 9 && piece == 4) || (term == 18 && piece == 3)))
+         || (term == s + 1 && ((s <= 6 && action == s + 1) || (s == 8 && piece == 2 && action == 7) || (s >= 7 && s <= 10 && action == s))))
      && (s != 4 || action != 13 || term == 14)
-     && (s < 14 || action != 6 || term == 15)
-     && (s < 14 || action != 12 || term == 2)
+     && (s < 14 || s == 18 || action != 6 || term == 15)
+     && (s < 14 || s == 18 || action != 12 || term == 2)
      && (s != 15 || action != 14 || term == 6)
      && (term != 14 || (s == 4 && action == 13))
      && (term != 15 || ((s == 14 || s == 15) && action == 6))
      && (term != 6 || (s == 6 && (action == 18 || action == 20)) || (s == 5 && action == 6) || (s == 15 && action == 14))
-     && (s < 14 || term == 0 || term == 6 || term == 15 || (term == 2 && action == 12))
+     && (s < 14 || s == 18 || term == 0 || term == 6 || term == 15 || (term == 2 && action == 12))
      && (s != 0 || term == 0 || (action == 1 && term == 1))] -> Int {
     when action == 11 || action == 17 { term 0; };
     // take-id selects the identity gate for this trace. Only a probe
     // moves 14 to 15. Further probes are free until a simulated verdict.
     when s == 4 && action == 13 { term 14; };
-    when s >= 14 {
+    when s == 14 || s == 15 {
         when action == 12 { term 2; };
         when action == 6 { term 15; };
         when s == 15 && action == 14 { term 6; };
@@ -76,8 +124,12 @@ defn step(s: Int, action: Int)
     // A real directory change out of the glade discards the journey.
     when s == 1 && action == 20 { term 0; };
     when s == 5 && action >= 18 { term 0; };
-    when s >= 2 && s <= 12 && s != 11 && action == 19 { term 1; };
+    when ((s >= 2 && s <= 12 && s != 11) || s == 18) && action == 19 { term 1; };
     when action == 18 || action == 20 { term s; };
+    when s == 6 && action == 7 && piece == 4 { term 9; };
+    when s == 6 && action == 7 && piece == 3 { term 18; };
+    when s == 18 && action == 8 { term 7; };
+    when s == 8 && piece == 2 && action == 7 { term 9; };
     when s <= 6 && action == s + 1 { term s + 1; };
     when s <= 2 { term s; };
     // A pending key prompt consumes its answer before the adventure parser.
@@ -85,7 +137,9 @@ defn step(s: Int, action: Int)
         when action == 12 { term 2; };
         term 0;
     };
-    when s >= 7 && s <= 10 && action == s { term s + 1; };
+    when s == 7 && action == 7 && piece != 4 { term 8; };
+    when s == 8 && action == 8 && (piece == 1 || piece == 3) { term 9; };
+    when s >= 9 && s <= 10 && action == s { term s + 1; };
     when s == 11 || s == 13 { term s; };
     when action == 10 { term 13; };
     term 12;
@@ -94,13 +148,13 @@ defn step(s: Int, action: Int)
 // A clock event never answers a prompt. Expire either room at equality.
 defn tick_stage(s: Int, seconds: Int)
     [true]
-    [term >= 0 && term <= 15
-     && ((s >= 0 && s <= 15 && s != 11 && s != 13 && seconds == 0 && term == s)
+    [((term >= 0 && term <= 15) || term == 18)
+     && ((((s >= 0 && s <= 15) || s == 18) && s != 11 && s != 13 && seconds == 0 && term == s)
          || ((s == 11 || s == 13) && seconds >= 2 && seconds <= 60 && term == s)
-         || (term == 0 && (s < 0 || s > 15 || seconds < 0 || seconds > 60
+         || (term == 0 && (s < 0 || (s > 15 && s != 18) || seconds < 0 || seconds > 60
              || ((s == 11 || s == 13) && seconds <= 1)
              || (s != 11 && s != 13 && seconds != 0))))] -> Int {
-    when s < 0 || s > 15 || seconds < 0 || seconds > 60 { term 0; };
+    when s < 0 || (s > 15 && s != 18) || seconds < 0 || seconds > 60 { term 0; };
     when (s == 11 || s == 13) && seconds <= 1 { term 0; };
     when s != 11 && s != 13 && seconds != 0 { term 0; };
     term s;
@@ -125,7 +179,7 @@ defn remaining(before: Int, after: Int, seconds: Int, action: Int)
 // Only the current lease selects the graph. Trace positions 16 and 17
 // identify the two stills. Never pass a position back as a ritual stage.
 defn navigate(s: Int, location: Int, action: Int)
-    [s >= 0 && s <= 15]
+    [(s >= 0 && s <= 15) || s == 18]
     [(s != 11 || term == 11 || term == 16)
      && (s != 13 || term == 13 || term == 17)
      && (s == 11 || s == 13 || term == s)
@@ -170,7 +224,7 @@ defn inspect_room(s: Int, resource: Int, request: Int) -> String {
         when resource == 1116 || resource == 1317 { term "recipe  still  .."; };
         when s == 0 { term "welcome.txt"; };
         when s == 1 { term "notes  /mnt/c  glade"; };
-        when s >= 2 && s <= 12 && s != 11 {
+        when (s >= 2 && s <= 12 && s != 11) || s == 18 {
             when s != 2 && request == 22 { term ".fairy  .."; };
             term "..";
         };
@@ -180,12 +234,24 @@ defn inspect_room(s: Int, resource: Int, request: Int) -> String {
     when resource == 1116 || resource == 1317 { term "Anise, fennel, and an improbable amount of geometry."; };
     when s == 0 && request == 23 { term "Windows facade. Try wsl."; };
     when s == 1 && request == 24 { term "Drink in the glade."; };
-    when s >= 3 && s <= 12 && s != 11 && request == 25 {
+    when ((s >= 3 && s <= 12 && s != 11) || s == 18) && request == 25 {
         term "A tiny voice demands a proper greeting. Try greet fairy.";
     };
     term "No such file.";
 };
 
+// Parse one optional leading profile. Invalid settings stop the trace.
+defn piece_code(token: String) [true][term >= 0 && term <= 4] -> Int {
+    when token == "knight" { term 1; };
+    when token == "rook" { term 2; };
+    when token == "bishop" { term 3; };
+    when token == "pawn" { term 4; };
+    term 0;
+};
+
+let selected_piece: Int = 1;
+let forward_axis: Int = 1;
+let turn_sign: Int = 1;
 let position: Int = 0;
 let stage: Int = 0;
 let seconds_left: Int = 0;
@@ -193,24 +259,44 @@ let cursor: Int = 1;
 
 // Consume one command or simulated second, then print the read result or position.
 node trace [cursor < arg_count()]
-    [stage >= 0 && stage <= 15 && seconds_left >= 0 && seconds_left <= 60
+    [((stage >= 0 && stage <= 15) || stage == 18) && seconds_left >= 0 && seconds_left <= 60
      && ((stage == 11 || stage == 13) == (seconds_left > 0))
      && (position == stage || (stage == 11 && position == 16) || (stage == 13 && position == 17))] {
-    let action: Int = decode(arg(cursor));
-    let prior: Int = stage;
-    when action == 16 {
-        stage = tick_stage(stage, seconds_left);
+    when cursor == 1 && arg(1) == "--profile" {
+        selected_piece = piece_code(arg(2));
+        forward_axis = bearing(arg(3));
+        turn_sign = 0;
+        when arg(4) == "left" { turn_sign = -1; };
+        when arg(4) == "right" { turn_sign = 1; };
+        cursor = 5;
+        when selected_piece == 0 || forward_axis == 0 || turn_sign == 0 {
+            println!("Invalid profile.");
+            cursor = arg_count();
+        };
     };
-    // A pending prompt consumes every answer, even a read request.
-    let reading: Bool = action >= 21 && prior != 5 && prior != 14 && prior != 15;
-    when action != 16 && !reading { stage = step(stage, action); };
-    seconds_left = remaining(prior, stage, seconds_left, action);
-    position = navigate(stage, position, action);
-    when reading {
-        let resource: Int = fixture(stage, position, seconds_left, action);
-        println!(inspect_room(stage, resource, action));
+    when cursor < arg_count() {
+        let token: String = arg(cursor);
+        let direction: Int = bearing(token);
+        let action: Int = decode(token);
+        when direction != 0 {
+            let move_code: Int = relative(direction, forward_axis, turn_sign);
+            when move_code == expected_move(selected_piece, stage) { action = move_code; };
+        };
+        let prior: Int = stage;
+        when action == 16 {
+            stage = tick_stage(stage, seconds_left);
+        };
+        // A pending prompt consumes every answer, even a read request.
+        let reading: Bool = action >= 21 && prior != 5 && prior != 14 && prior != 15;
+        when action != 16 && !reading { stage = step(stage, action, selected_piece); };
+        seconds_left = remaining(prior, stage, seconds_left, action);
+        position = navigate(stage, position, action);
+        when reading {
+            let resource: Int = fixture(stage, position, seconds_left, action);
+            println!(inspect_room(stage, resource, action));
+        };
+        when !reading { println!(position); };
+        cursor = cursor + 1;
     };
-    when !reading { println!(position); };
-    cursor = cursor + 1;
     term;
 };

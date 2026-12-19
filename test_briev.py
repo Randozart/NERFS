@@ -9,6 +9,7 @@ from itertools import product
 from pathlib import Path
 
 from absinthe import Gate, Room, Session
+from fairy import BEARINGS, CLUES, route
 
 START = ("wsl", "glade", "absh", "greet", "take", "mash")
 IDENTITY = (*START[:4], "take-id")
@@ -23,8 +24,11 @@ def setUpModule():
     report = build.stdout + build.stderr
     if (
         build.returncode
-        or not re.search(r"proven \(5 own\)", report)
-        or re.search(r": (step|tick_stage|remaining|navigate|fixture):", report)
+        or not re.search(r"proven \(7 own\)", report)
+        or re.search(
+            r": (step|tick_stage|remaining|navigate|fixture|expected_move|relative):",
+            report,
+        )
     ):
         raise AssertionError(report)
 
@@ -186,6 +190,77 @@ class SessionTrace(CompiledTrace):
         stage = self.trace(*prefix, *moves, "open", "pass")[-1]
         self.assertEqual(
             {11: Room.CELLAR, 13: Room.REFLECTION}[stage], reference(moves, gate).room
+        )
+
+
+class CompassTrace(CompiledTrace):
+    """Compare every fixed profile against the independent Python journey."""
+
+    def profile(self, settings, *events):
+        """Pass settings once and preserve one trace line per event."""
+        output = subprocess.check_output(
+            [self.binary, "--profile", *settings, *events], text=True, timeout=5
+        )
+        return output.splitlines()
+
+    def test_all_profiles(self):
+        """Exercise both challenges and a wrong, short and long walk per profile."""
+        for piece, facing, turn in product(CLUES, BEARINGS, ("left", "right")):
+            settings = (piece, facing, turn)
+            with self.subTest(settings=settings):
+                moves = route(*settings)
+                wrong = (*moves[:-1], BEARINGS[(BEARINGS.index(moves[-1]) + 1) % 4])
+                self.compare_routes(
+                    settings, (moves, wrong, moves[:-1], (*moves, facing))
+                )
+
+    def compare_routes(self, settings, paths):
+        """Reuse the configured session across resets, checking every passage."""
+        events = []
+        expected = []
+        for gate, moves in product((Gate.NONSENSE, Gate.IDENTITY), paths):
+            prefix = START if gate == Gate.NONSENSE else (*IDENTITY, "mash", "ok")
+            events.extend((*prefix, *moves, "open", "pass", "leave"))
+            oracle = reference(moves, gate, settings=settings)
+            expected.append(
+                (
+                    len(events) - 2,
+                    {Room.CELLAR: "11", Room.REFLECTION: "13"}[oracle.room],
+                )
+            )
+        lines = self.profile(settings, *events)
+        self.assertEqual(len(lines), len(events))
+        for index, destination in expected:
+            self.assertEqual(lines[index : index + 2], [destination, "0"])
+
+    def test_bad_profile(self):
+        """Never silently substitute the default for an invalid explicit profile."""
+        for settings in (
+            (),
+            ("king", "north", "left"),
+            ("pawn", "up", "right"),
+            ("rook", "west", "up"),
+        ):
+            self.assertEqual(
+                self.profile(settings, *START, *WALK), ["Invalid profile."]
+            )
+
+    def test_bishop_extra_stage(self):
+        """Inspection and waiting preserve the fourth bishop move requirement."""
+        events = (
+            *START,
+            "west",
+            "tick",
+            "ls -a",
+            "south",
+            "west",
+            "south",
+            "open",
+            "pass",
+        )
+        self.assertEqual(
+            self.profile(("bishop", "west", "left"), *events)[6:],
+            ["18", "18", ".fairy  ..", "7", "8", "9", "10", "11"],
         )
 
 
@@ -367,9 +442,9 @@ class FixtureReads(CompiledTrace):
         )
 
 
-def reference(moves, gate, now=0):
+def reference(moves, gate, now=0, settings=("knight", "north", "right")):
     """Replay the same direction choices using the actual lab commands."""
-    session = Session()
+    session = Session(piece=settings[0], forward=settings[1], turn=settings[2])
     commands = ["wsl", "cd glade", "absh", "greet fairy", "take key", "mash abc"]
     if gate == Gate.IDENTITY:
         commands.append("ok")
