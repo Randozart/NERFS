@@ -101,3 +101,9 @@ Keep real authentication on a separate trusted surface before either gate.
 Test that only the WSL namespace can reach the broker, then check open
 handles across expiry before introducing writes. A read-only FUSE adapter
 and Briev contracts for those transitions can follow once the model settles.
+
+## License
+
+Copyright © 2026 Randy Smits-Schreuder Goedheijt.
+
+NERFS and Absinthe are distributed under the [GNU General Public License, version 2 only](LICENSE) (`GPL-2.0-only`). See the license for redistribution terms and the warranty disclaimer.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Local Absinthe simulator. Input is data, never shell syntax."""
 
 import argparse

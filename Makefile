@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 .PHONY: demo test
 demo:
 	python3 -B -m absinthe

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Paper compass and bounded parser state for the Green Fairy."""
 
 from dataclasses import dataclass

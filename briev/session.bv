@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Normalized events for the default knight and both synthetic gates.
 // Trace stage numbers are test observations, never authorization decisions.
 import "std/cli.bv";

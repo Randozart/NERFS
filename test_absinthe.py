@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Contract examples using a controlled clock and deterministic gates."""
 
 import unittest

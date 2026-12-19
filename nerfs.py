@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """A tiny synthetic namespace. Every path is a literal room or door."""
 
 from enum import Enum

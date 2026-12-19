@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Exercise the compiled Briev trace and compare destinations with Absinthe."""
 
 import os
