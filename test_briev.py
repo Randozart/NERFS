@@ -15,25 +15,26 @@ IDENTITY = (*START[:4], "take-id")
 WALK = ("north", "north", "east", "open", "pass")
 
 
-class SessionTrace(unittest.TestCase):
-    """Check normalized events for the default knight and both synthetic gates."""
+def setUpModule():
+    """Require a build from this checkout before invoking the trace."""
+    build = subprocess.run(
+        ["make", "briev"], capture_output=True, text=True, timeout=90, check=False
+    )
+    report = build.stdout + build.stderr
+    if (
+        build.returncode
+        or not re.search(r"proven \(4 own\)", report)
+        or re.search(r": (step|tick_stage|remaining|navigate):", report)
+    ):
+        raise AssertionError(report)
 
-    @classmethod
-    def setUpClass(cls):
-        """Require a build from this checkout before invoking the trace."""
-        build = subprocess.run(
-            ["make", "briev"], capture_output=True, text=True, timeout=90, check=False
-        )
-        report = build.stdout + build.stderr
-        if (
-            build.returncode
-            or not re.search(r"proven \(4 own\)", report)
-            or re.search(r": (step|tick_stage|remaining|navigate):", report)
-        ):
-            raise AssertionError(report)
-        cls.binary = (
-            Path(os.environ.get("BUILD_DIR", "/scratch/briev-builds/nerfs")) / "session"
-        )
+
+class CompiledTrace(unittest.TestCase):
+    """Run isolated traces against the verified module build."""
+
+    binary = (
+        Path(os.environ.get("BUILD_DIR", "/scratch/briev-builds/nerfs")) / "session"
+    )
 
     def trace(self, *actions):
         """Run one isolated session and require one stage per event."""
@@ -41,6 +42,10 @@ class SessionTrace(unittest.TestCase):
         stages = [int(line) for line in output.splitlines()]
         self.assertEqual(len(stages), len(actions))
         return stages
+
+
+class SessionTrace(CompiledTrace):
+    """Check progression and expiry under both challenges."""
 
     def test_cellar(self):
         """Every valid event advances once and the destination holds until leave."""
@@ -178,6 +183,61 @@ class SessionTrace(unittest.TestCase):
         self.assertEqual(
             {11: Room.CELLAR, 13: Room.REFLECTION}[stage], reference(moves, gate).room
         )
+
+
+class RoomTrace(CompiledTrace):
+    """Compare every leased door and boundary with the Python graph."""
+
+    def test_doors(self):
+        """Cover both directions, absent edges and a full loop on either side."""
+        for gate, side in product((Gate.NONSENSE, Gate.IDENTITY), ("east", "west")):
+            with self.subTest(gate=gate, side=side):
+                self.compare_walk(gate, side)
+
+    def compare_walk(self, gate, side):
+        """Require the reference room identity after every individual command."""
+        moves = ("north", "north", side)
+        prefix = START if gate == Gate.NONSENSE else (*IDENTITY, "mash", "ok")
+        session = reference(moves, gate)
+        rooms = {
+            Room.CELLAR: 11,
+            Room.REFLECTION: 13,
+            Room.STILL: 16,
+            Room.REFLECTED_STILL: 17,
+        }
+        doors = ("..", "still", "/mnt/c", "still", "still", "..", "..", "still")
+        expected = [rooms[session.room]]
+        for door in doors:
+            session.step("cd " + door, 0)
+            expected.append(rooms[session.room])
+        result = self.trace(*prefix, *moves, "open", "pass", *doors)
+        self.assertEqual(result[-len(expected) :], expected)
+
+    def test_closure_in_still(self):
+        """Walking at second 59 must not renew access or carry a room across visits."""
+        for side, close in product(("east", "west"), ("tick", "leave", "revoke")):
+            with self.subTest(side=side, close=close):
+                visit = (*START, "north", "north", side, "open", "pass")
+                inner = 16 if side == "east" else 17
+                other = (*START, "pass") if side == "east" else (*START, *WALK)
+                states = self.trace(
+                    *visit, *("tick",) * 59, "still", close, "still", *other
+                )
+                self.assertEqual(states[-len(other) - 3 : -len(other)], [inner, 0, 0])
+                self.assertEqual(states[-1], 13 if side == "east" else 11)
+
+    def test_unleased_navigation(self):
+        """Changing directory clears a journey, but cannot bypass a challenge."""
+        self.assertEqual(
+            self.trace("wsl", "glade", "absh", "greet", "..", "/mnt/c"),
+            [1, 2, 3, 4, 1, 0],
+        )
+        self.assertEqual(
+            self.trace(*START, "west", "..", "glade", "pass")[-4:], [12, 1, 2, 2]
+        )
+        for prompt in (START[:-1], IDENTITY, (*IDENTITY, "mash")):
+            self.assertEqual(self.trace(*prompt, "..")[-1], 0)
+        self.assertEqual(self.trace(*START, "still", "/mnt/c", *WALK)[-1], 11)
 
 
 def reference(moves, gate, now=0):
