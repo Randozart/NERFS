@@ -101,3 +101,9 @@ staged smoke suite covers both interactive journeys and their teardown.
 
 Added an isolated QEMU smoke test for both leased graphs. The guest verifies
 fixture reads and withdrawal with the staged filesystem adapter.
+
+## 2026-12-19 17:52 CET
+
+Added a transactional synthetic record store and documented its commit and
+retry semantics. Tests cover lease loss, process interruption and receipt
+recovery.

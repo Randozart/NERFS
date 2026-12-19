@@ -27,7 +27,7 @@ options also select either graph for testing.
 | Interactive handoff | Bind the selected public graph to one interactive session. Unmount on session termination and test both routes end to end. |
 | [VM deployment smoke](../../vm/README.md) | Boot a disposable guest with both staged graphs and verify withdrawal without guest networking or host shares. |
 | Isolated lab workspace | Exercise launcher, origin binding and scoped authorization in a disposable Linux VM with synthetic fixtures. Verify the trusted operator path and independent recovery. |
-| Persistent storage | Define the backing store and write contract, including commit, cancellation, recovery and operator-visible outcomes. Exercise these on synthetic data before considering production use. |
+| [Persistent storage](writes.md) | Verify a fixed synthetic record replacement through commit, cancellation and lost-reply recovery. |
 
 One Python process reads lines, updates a session and prints strings. The labels L0, L1 and L2 describe rooms in that process. The only separation between rooms is the program's control flow.
 
