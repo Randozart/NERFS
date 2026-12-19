@@ -118,9 +118,8 @@ class NodeStorageTests(unittest.TestCase):
         for name in ("a", "a.txt", "naïve", "with space", "x" * 64):
             self.assertEqual(storage.validate_name(name), name)
         for name in ("", ".", "..", "a/b", "a\\b", "a\0b", "a\nb", "x" * 65):
-            with self.subTest(name=name):
-                with self.assertRaises(ValueError):
-                    storage.validate_name(name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                storage.validate_name(name)
         self.assertEqual(storage.validate_operation("é" * 128), "é" * 128)
         for operation in ("", "a" * 129):
             with self.subTest(operation=operation), self.assertRaises(ValueError):
