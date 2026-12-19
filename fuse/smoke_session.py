@@ -76,7 +76,7 @@ def reject_invalid_start(binary):
         for value in (str(max(0, now - 61_000_000_000)), "bogus", str(now + 600_000_000_000)):
             env = dict(os.environ, NERFS_LAB_STARTED_NS=value)
             result = subprocess.run(
-                [binary, "--live", mount], env=env, capture_output=True, timeout=5,
+                [binary, "--live", mount], env=env, capture_output=True, timeout=5, check=False,
             )
             if result.returncode != 1 or b"Unable to start an active lab lease" not in result.stderr:
                 raise RuntimeError(f"unexpected result for invalid passage time {value!r}")
