@@ -191,11 +191,13 @@ def check_broker_loss(binaries, state, target):
     binary = binaries / "nerfs-workspace-mount"
     with broker(state, binaries / "nerfs-broker", expose_process=True) as controls:
         operator, server = controls
-        with mounted(state, target, binary) as command:
-            with run_writer(command, record, BROKER_LOSS_WRITER) as writer:
-                proposal = pending(operator, writer)
-                server.send_signal(signal.SIGINT)
-                require(writer.wait(timeout=15), 0)
+        with (
+            mounted(state, target, binary) as command,
+            run_writer(command, record, BROKER_LOSS_WRITER) as writer,
+        ):
+            proposal = pending(operator, writer)
+            server.send_signal(signal.SIGINT)
+            require(writer.wait(timeout=15), 0)
     with broker(state, binaries / "nerfs-broker") as operator:
         require(exchange(operator, {"command": "receipt", "operation": proposal["operation"]}),
                 {"generation": None})
