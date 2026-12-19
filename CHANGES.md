@@ -36,3 +36,7 @@ independent recovery exception across the architecture docs. No runtime edits.
 ## 2026-12-19 14:57 CET
 
 Started local Git history with the Python baseline. Added the [Briev trace](briev/README.md), Makefile build and six integration tests. DeepSeek V4.1 Flash proposed the transitions and test cases. The integrated version separates numeric contracts from decoding and handles pending prompts before passage. Use `make briev` and `make test`.
+
+## 2026-12-19 15:19 CET
+
+Added deterministic `take-id` and simulated verdicts to briev/session.bv. Extended test_briev.py to cover cancellation, repeat probes and both gates on all knight routes. DeepSeek Flash proposed guard and test cases. The integrated version limits cancellation and free retries to pending prompts. See the [trace guide](briev/README.md) and [Briev reports](ISSUES.md). Verified with `make briev` and `make test`.

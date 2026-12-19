@@ -17,3 +17,12 @@ Separated transcript sampling from route comparison and used early returns.
 ## 2026-12-19 14:57 CET
 
 The compiler skipped verification of transitions using strings. Splitting decoding from numeric progression enabled proof of the step contract. The decoder and stateful trace remain outside the verifier's model. The local build also reports an unproved standard-library double_mantissa_val condition, an implicit termination warning and a linker target-triple warning. The trace stops when arguments run out in the tested cases. The standard library path must point to lib, not lib/std.
+
+## 2026-12-19 15:19 CET
+
+Reproduced two issues on the Briev checkout at f14bb8549 and verified that both reports were open.
+
+- [Briev #312](https://github.com/Randozart/briev-lang/issues/312) tracks an integer-only definition that fails with `--no-std` because CLI helpers reference missing functions.
+- [Briev #313](https://github.com/Randozart/briev-lang/issues/313) tracks the earlier mantissa warning. The reduced contract proves with decimal bounds and remains unproved with equivalent constant shifts.
+
+The trace still uses the normal standard library. The verifier checks the numeric session transition separately from the imported mantissa function. Neither report establishes a runtime arithmetic error.
