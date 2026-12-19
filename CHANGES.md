@@ -113,3 +113,9 @@ recovery.
 Installed the synthetic workspace console, with terminal approval for
 record replacement and a separate receipt query. The staged smoke tests
 exercise the console through a controlling terminal.
+
+## 2026-12-19 18:11 CET
+
+Added an installed local broker for one synthetic record. Separate Unix
+socket roles bind one-shot approval to distinct peer UIDs and both live
+connections. The operator can inspect, withdraw and recover receipts.

@@ -1,9 +1,8 @@
 # Persistent workspace writes
 
 The first persistent operation replaces one fixed synthetic record. The
-cellar and mirror mounts continue to serve their immutable fixtures. A
-trusted workspace can eventually submit the record replacement after a
-broker checks the caller, scope and lease. The storage interface accepts
+cellar and mirror mounts continue to serve their immutable fixtures. The [local lab broker](broker.md) checks the caller, fixed operation and
+lease before admitting record replacements. The storage interface accepts
 bytes, an operation ID and an expected generation. There is no pathname
 in the request.
 

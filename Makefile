@@ -43,6 +43,8 @@ install: mirror
 	ln -sfnT ../libexec/nerfs/absinthe.py "$(DESTDIR)$(PREFIX)/bin/nerfs-absinthe"
 	install -Dm755 workspace_console.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_console.py"
 	ln -sfnT ../libexec/nerfs/workspace_console.py "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace"
+	install -Dm755 workspace_broker.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_broker.py"
+	ln -sfnT ../libexec/nerfs/workspace_broker.py "$(DESTDIR)$(PREFIX)/bin/nerfs-broker"
 
 # Stage the normal install and exercise it using disposable mounts.
 smoke-install:
