@@ -109,9 +109,11 @@ class BrokerOriginTests(unittest.TestCase):
 
     def test_rejects_nonce_uid_tamper_and_expiry(self):
         """Fail closed on wrong session, client UID, tamper and deadline."""
-        with patch("workspace_broker.now_ns", return_value=self.deadline):
-            with self.assertRaises(origin.OriginError):
-                resolve_scope(self.args())
+        with (
+            patch("workspace_broker.now_ns", return_value=self.deadline),
+            self.assertRaises(origin.OriginError),
+        ):
+            resolve_scope(self.args())
         with self.assertRaises(origin.OriginError):
             resolve_scope(self.args(session_nonce="22" * 32))
         with self.assertRaises(origin.OriginError):

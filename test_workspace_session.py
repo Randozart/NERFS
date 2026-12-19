@@ -258,9 +258,11 @@ class SessionPreparationTests(SessionFixture):
             {"command": "not-an-argv"},
         ]
         for overrides in invalid:
-            with self.subTest(overrides=overrides):
-                with self.assertRaises((TypeError, ValueError)):
-                    session.prepare_session(self.config(**overrides), now_ns=1)
+            with (
+                self.subTest(overrides=overrides),
+                self.assertRaises((TypeError, ValueError)),
+            ):
+                session.prepare_session(self.config(**overrides), now_ns=1)
         link = self.root / "state-link"
         link.symlink_to(self.root, target_is_directory=True)
         with self.assertRaises(session.SessionError):
@@ -300,7 +302,7 @@ class SessionPreparationTests(SessionFixture):
             os.environ,
             {
                 "SECRET_TOKEN": "must-not-pass",
-                "LD_PRELOAD": "/tmp/evil.so",
+                "LD_PRELOAD": "/nonexistent/evil.so",
                 "NERFS_ORIGIN_LIB": "/opt/libnerfs-origin.so",
                 "BUILD_DIR": "/scratch/build",
             },
@@ -351,9 +353,9 @@ class SessionRuntimeTests(SessionFixture):
             ),
             mock.patch("workspace_session.tempfile.TemporaryFile", return_value=log),
             mock.patch.object(session, "_stop_process", return_value=3) as stop,
+            self.assertRaisesRegex(session.SessionError, "the useful last line"),
         ):
-            with self.assertRaisesRegex(session.SessionError, "the useful last line"):
-                session._start_broker(Path("/bin/true"), config, prepared, 1)
+            session._start_broker(Path("/bin/true"), config, prepared, 1)
         popen.assert_called_once()
         self.assertEqual(popen.call_args.kwargs["env"], session._broker_environment(prepared))
         stop.assert_called_once_with(fake, session.DEFAULT_BROKER_STOP_TIMEOUT)
@@ -434,9 +436,9 @@ class SessionRuntimeTests(SessionFixture):
                 session, "_start_broker", side_effect=session.SessionError("no start"),
             ),
             mock.patch.object(session, "_cleanup_prepared") as cleanup_failure,
+            self.assertRaisesRegex(session.SessionError, "no start"),
         ):
-            with self.assertRaisesRegex(session.SessionError, "no start"):
-                session.launch_session(config)
+            session.launch_session(config)
         cleanup_failure.assert_called_once_with(prepared, config)
         self.assertIsNotNone(broker2)
 

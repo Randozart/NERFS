@@ -17,8 +17,8 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-import workspace_policy as policy
 import workspace_nodes_rpc as nodes_rpc
+import workspace_policy as policy
 import workspace_scope as scope
 from workspace_nodes import GenerationConflict as NodeGenerationConflict
 from workspace_nodes import Storage

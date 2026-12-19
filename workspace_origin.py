@@ -300,8 +300,7 @@ def _run_openssl(arguments, *, input_bytes=None, check=True):
         result = subprocess.run(
             [binary, *arguments],
             input=input_bytes,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=OPENSSL_TIMEOUT_SECONDS,
             check=False,
             env=_openssl_environment(),

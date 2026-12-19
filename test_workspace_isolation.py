@@ -21,8 +21,7 @@ def without_identity_drop(command, setpriv):
     while index < len(command) and command[index] != "--":
         argument = command[index]
         if not (
-            argument.startswith("--reuid=")
-            or argument.startswith("--regid=")
+            argument.startswith(("--reuid=", "--regid="))
             or argument == "--clear-groups"
         ):
             kept.append(argument)
@@ -76,12 +75,12 @@ class IsolationPlanTests(unittest.TestCase):
         source = {
             "LANG": "nl_NL.UTF-8",
             "TERM": "xterm-256color",
-            "LD_PRELOAD": "/tmp/evil.so",
-            "PYTHONPATH": "/tmp/evil",
-            "SSH_AUTH_SOCK": "/tmp/agent",
+            "LD_PRELOAD": "/nonexistent/evil.so",
+            "PYTHONPATH": "/nonexistent/evil",
+            "SSH_AUTH_SOCK": "/nonexistent/agent",
             "AWS_SECRET_ACCESS_KEY": "secret",
             "HOME": "/home/operator",
-            "PATH": "/tmp/evil:/bin",
+            "PATH": "/nonexistent/evil:/bin",
             "USER": "root",
             "LC_ALL": "evil",
         }
@@ -107,7 +106,7 @@ class IsolationPlanTests(unittest.TestCase):
             isolation.scrub_environment({"TERM": "x"}, home=home, tmp=tmp, user="bad/user")
         with self.assertRaises(ValueError):
             isolation.scrub_environment(
-                {}, home=home, tmp=tmp, user="workspace", path="/usr/bin:/tmp/../bin",
+                {}, home=home, tmp=tmp, user="workspace", path="/usr/bin:/nonexistent/../bin",
             )
         with self.assertRaises(ValueError):
             isolation.scrub_environment({}, home="relative", tmp=tmp, user="workspace")
@@ -155,7 +154,7 @@ class IsolationPlanTests(unittest.TestCase):
         read_only.mkdir(mode=0o711)
         plan = self.build(
             ["/bin/sh", "-c", "echo hello"],
-            environment={"LD_PRELOAD": "/tmp/evil.so", "TERM": "xterm"},
+            environment={"LD_PRELOAD": "/nonexistent/evil.so", "TERM": "xterm"},
             read_only_paths=(read_only,),
         )
         command = plan.command
@@ -243,12 +242,14 @@ class IsolationPlanTests(unittest.TestCase):
         outside = self.root / "outside"
         outside.mkdir(mode=0o700)
         self.build(["/bin/true"], environment={})
-        with mock.patch("workspace_isolation.os.geteuid", return_value=0):
-            with self.assertRaises(ValueError):
-                isolation.build_launch_plan(
-                    ["/bin/true"], client_uid=1, client_gid=1, work_dir=self.work,
-                    home=outside, tmp_dir=self.tmp, tool_paths=self.tools,
-                )
+        with (
+            mock.patch("workspace_isolation.os.geteuid", return_value=0),
+            self.assertRaises(ValueError),
+        ):
+            isolation.build_launch_plan(
+                ["/bin/true"], client_uid=1, client_gid=1, work_dir=self.work,
+                home=outside, tmp_dir=self.tmp, tool_paths=self.tools,
+            )
 
     def test_bubblewrap_actually_hides_host_home_and_scrubs_env(self):
         """Execute the built bwrap prefix without claiming the skipped UID drop."""
@@ -259,17 +260,17 @@ class IsolationPlanTests(unittest.TestCase):
         read_only.mkdir(mode=0o711)
         (read_only / "token").write_text("bound\n")
         plan = self.build(
-            [
-                "/bin/sh", "-c",
+            ["/bin/sh", "-c", (
                 'printf "%s|%s|%s\\n" "$HOME" "$TMPDIR" "${LD_PRELOAD-unset}"; '
-                f'cat /workspace/hello; test ! -e /home && echo no-home; cat {read_only}/token',
-            ],
-            environment={"LD_PRELOAD": "/tmp/evil.so", "LANG": "C.UTF-8"},
+                f'cat /workspace/hello; test ! -e /home && echo no-home; cat {read_only}/token'
+            )],
+            environment={"LD_PRELOAD": "/nonexistent/evil.so", "LANG": "C.UTF-8"},
             read_only_paths=(read_only,),
         )
         bwrap = plan.command[plan.command.index(self.tools["bwrap"]):]
         result = subprocess.run(
             bwrap, env=plan.environment, capture_output=True, text=True, timeout=20,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "/workspace|/workspace/.tmp|unset\ninside\nno-home\nbound\n")
@@ -295,6 +296,7 @@ class IsolationPlanTests(unittest.TestCase):
         command = without_identity_drop(plan.command, self.tools["setpriv"])
         result = subprocess.run(
             command, env=plan.environment, capture_output=True, text=True, timeout=20,
+            check=False,
         )
         if result.returncode != 0 and "landlock" in result.stderr.lower():
             self.skipTest(f"kernel does not support Landlock here: {result.stderr.strip()}")

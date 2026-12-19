@@ -11,7 +11,6 @@ from pathlib import Path
 from workspace_audit import AuditLog
 from workspace_origin import generate_keypair
 
-
 CHILD = r"""
 import os
 import sys

@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from smoke_broker import broker, exchange, peer, require, request
+from smoke_broker import broker, exchange, peer, request, require
 
 
 def is_mounted(target):

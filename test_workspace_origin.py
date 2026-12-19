@@ -375,13 +375,17 @@ class OriginFileTests(unittest.TestCase):
 
     def test_openssl_unavailable_or_timeout_fails_closed(self):
         """Convert missing executables and timeouts into OriginError."""
-        with mock.patch("workspace_origin.shutil.which", return_value=None):
-            with self.assertRaisesRegex(origin.OriginError, "openssl executable"):
-                origin.public_key_id(self.public)
+        with (
+            mock.patch("workspace_origin.shutil.which", return_value=None),
+            self.assertRaisesRegex(origin.OriginError, "openssl executable"),
+        ):
+            origin.public_key_id(self.public)
         timeout = subprocess.TimeoutExpired(["openssl"], timeout=1)
-        with mock.patch("workspace_origin.subprocess.run", side_effect=timeout):
-            with self.assertRaisesRegex(origin.OriginError, "did not complete"):
-                origin.public_key_id(self.public)
+        with (
+            mock.patch("workspace_origin.subprocess.run", side_effect=timeout),
+            self.assertRaisesRegex(origin.OriginError, "did not complete"),
+        ):
+            origin.public_key_id(self.public)
 
     def test_briev_policy_helpers_cover_exact_boundaries(self):
         """Exercise the exported C ABI directly at arithmetic boundaries."""

@@ -189,7 +189,8 @@ def _ensure_state_dir(path):
         return False
     try:
         os.mkdir(path, 0o711)
-        os.chmod(path, 0o711)
+        # The broker requires an operator-owned traversal-only root.
+        os.chmod(path, 0o711)  # nosec B103
     except OSError as error:
         raise SessionError(f"cannot create session state directory: {path}") from error
     _checked_directory(path, owner=owner, mode=0o711, label="session state")
@@ -357,7 +358,8 @@ def _create_state(configured):
         return state, False, _ensure_state_dir(state)
     try:
         state = Path(tempfile.mkdtemp(prefix="nerfs-session-"))
-        os.chmod(state, 0o711)
+        # The broker requires an operator-owned traversal-only root.
+        os.chmod(state, 0o711)  # nosec B103
     except OSError as error:
         raise SessionError("cannot create disposable session state") from error
     _checked_directory(state, owner=os.geteuid(), mode=0o711, label="session state")
@@ -577,7 +579,7 @@ def _parent_death_broker_command(command):
 def _start_broker(broker, config, prepared, client_gid):
     """Start the broker with a bounded startup window and retained diagnostics."""
     command = _parent_death_broker_command(broker_command(broker, config, prepared))
-    log = tempfile.TemporaryFile()
+    log = tempfile.TemporaryFile()  # noqa: SIM115 - retained until broker shutdown
     try:
         process = subprocess.Popen(
             command,

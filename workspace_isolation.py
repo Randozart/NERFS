@@ -366,7 +366,10 @@ def _bwrap_view_arguments(work_dir, read_only_paths):
     _append_existing_ro_binds(arguments, RUNTIME_BWRAP_DIRS)
     if os.path.isdir("/etc"):
         arguments.extend(("--ro-bind", "/etc", "/etc"))
-    arguments.extend(("--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"))
+    # Bubblewrap mounts a private tmpfs here; this is not a host temp path.
+    arguments.extend((
+        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"  # nosec B108
+    ))
     if os.path.exists("/dev/fuse"):
         arguments.extend(("--dev-bind-try", "/dev/fuse", "/dev/fuse"))
     for path in read_only_paths:
