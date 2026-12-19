@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import unittest
+from itertools import product
 from pathlib import Path
 
 from absinthe import Gate, Room, Session
@@ -25,8 +26,8 @@ class SessionTrace(unittest.TestCase):
         report = build.stdout + build.stderr
         if (
             build.returncode
-            or not re.search(r"proven \([1-9][0-9]* own\)", report)
-            or ": step:" in report
+            or not re.search(r"proven \(3 own\)", report)
+            or re.search(r": (step|tick_stage|remaining):", report)
         ):
             raise AssertionError(report)
         cls.binary = (
@@ -101,6 +102,58 @@ class SessionTrace(unittest.TestCase):
         events = (*IDENTITY, "mash", "cancel", "absh", "greet", "take-id", "ok")
         self.assertEqual(self.trace(*events)[4:], [14, 15, 2, 3, 4, 14, 0])
 
+    def test_lease_deadline(self):
+        """Compare every simulated second with Python, including an attempted refresh."""
+        for gate, side in product((Gate.NONSENSE, Gate.IDENTITY), ("east", "west")):
+            with self.subTest(gate=gate, side=side):
+                self.compare_lease(gate, side)
+
+    def compare_lease(self, gate, side):
+        """Start after a long prompt delay and reissue pass one second before expiry."""
+        moves = ("north", "north", side)
+        prefix = START[:-1] if gate == Gate.NONSENSE else IDENTITY
+        answers = ("mash",) if gate == Gate.NONSENSE else ("mash", "ok")
+        events = (*prefix, *("tick",) * 75, *answers, *moves, "open", "pass")
+        session = reference(moves, gate, now=75)
+        rooms = {Room.CELLAR: 11, Room.REFLECTION: 13, Room.MIRAGE: 0, Room.WSL: 1}
+        expected = [rooms[session.room]]
+        tail = []
+        for elapsed in range(1, 62):
+            tail.append("tick")
+            session.step("pwd", 75 + elapsed)
+            expected.append(rooms[session.room])
+            if elapsed == 59:
+                tail.append("pass")
+                session.step("pass door", 134)
+                expected.append(rooms[session.room])
+        session.step("wsl", 136)
+        expected.append(rooms[session.room])
+        self.assertEqual(self.trace(*events, *tail, "wsl")[len(events) - 1 :], expected)
+
+    def test_revoke(self):
+        """Revocation clears active rooms, unfinished challenges and diversion."""
+        for prefix in (
+            START,
+            IDENTITY,
+            (*IDENTITY, "mash"),
+            (*START, "west"),
+            (*START, *WALK),
+            (*START, "pass"),
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    self.trace(*prefix, "revoke", "revoke", "pass", "ok", "wsl")[-5:],
+                    [0, 0, 0, 0, 1],
+                )
+
+    def test_new_passage(self):
+        """Re-entry must get exactly 60 fresh seconds after closure."""
+        for close in ("leave", "revoke", "tick"):
+            visit = (*START, *WALK, *("tick",) * 59)
+            stages = self.trace(*visit, close, *visit, "tick")
+            self.assertEqual(stages[len(visit)], 0)
+            self.assertEqual(stages[-2:], [11, 0])
+
     def test_knight_destinations(self):
         """Compare all eight knight routes against the existing Python dispatcher."""
         for first, last in (
@@ -122,17 +175,17 @@ class SessionTrace(unittest.TestCase):
         """Compare a compiled passage with the chosen Python challenge."""
         stage = self.trace(*prefix, *moves, "open", "pass")[-1]
         self.assertEqual(
-            {11: Room.CELLAR, 13: Room.REFLECTION}[stage], reference(moves, gate)
+            {11: Room.CELLAR, 13: Room.REFLECTION}[stage], reference(moves, gate).room
         )
 
 
-def reference(moves, gate):
+def reference(moves, gate, now=0):
     """Replay the same direction choices using the actual lab commands."""
     session = Session()
     commands = ["wsl", "cd glade", "absh", "greet fairy", "take key", "mash abc"]
     if gate == Gate.IDENTITY:
         commands.append("ok")
     commands.extend("go " + move for move in moves)
-    for line in [*commands, "open door with key", "pass door"]:
-        session.step(line, 0, lambda options: gate)
-    return session.room
+    for index, line in enumerate([*commands, "open door with key", "pass door"]):
+        session.step(line, 0 if index < 5 else now, lambda options: gate)
+    return session
