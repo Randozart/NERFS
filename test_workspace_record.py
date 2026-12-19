@@ -9,7 +9,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from workspace_record import committed_generation, initialize, replace
+from workspace_record import GenerationConflict, committed_generation, initialize, replace, snapshot
 
 
 class RecordTests(unittest.TestCase):
@@ -20,6 +20,16 @@ class RecordTests(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / "workspace.sqlite"
         initialize(self.path)
+
+    def test_snapshot_matches_durable_generation(self):
+        """Read a coherent generation and binary payload after replacement."""
+        self.assertEqual(snapshot(self.path), (0, b""))
+        payload = b"\0\xffdata"
+        replace(self.path, "binary", 0, payload, lambda: True)
+        self.assertEqual(snapshot(self.path), (1, payload))
+        with self.assertRaises(GenerationConflict):
+            replace(self.path, "old", 0, b"stale", lambda: True)
+        self.assertEqual(snapshot(self.path), (1, payload))
 
     def test_denial_rolls_back_record_and_receipt(self):
         """A closed lease leaves the original generation writable."""

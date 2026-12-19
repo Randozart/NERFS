@@ -20,3 +20,10 @@ running. It unmounts and waits for each daemon. The harness requires
 `NERFS_VM_PASSED` and exits when the guest requests a reboot. A guest
 failure or timeout fails the smoke test. The harness removes its temporary
 image on exit. The staged package remains at the path you supplied.
+
+With a complete staged install, the harness also tests the writable
+workspace mount. The broker runs under guest UID 0 and the mount and
+writer run under guest UID 1. The guest uses a temporary SQLite database.
+The test checks dirty close, operator denial, expiry, approval, a stale generation
+and the committed bytes after remount. The host needs Python with SQLite
+and standard Linux utilities including setpriv and GNU tar.

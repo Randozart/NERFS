@@ -19,7 +19,7 @@ FUSE_LIBS = $(shell pkg-config --libs fuse3)
 POLICY = "$(BUILD_DIR)/policy.o"
 MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 $(FUSE_CFLAGS) -I"$(BUILD_DIR)"
 
-.PHONY: mirror check-mirror install smoke-install
+.PHONY: mirror workspace-mount check-mirror install smoke-install
 mirror: briev
 	pkg-config --exists fuse3
 	llvm-extract --func=step --func=tick_stage --func=remaining --func=fixture "$(BUILD_DIR)/session.ll" -o "$(BUILD_DIR)/policy.bc"
@@ -31,7 +31,13 @@ check-mirror: mirror
 	$(MIRROR_CC) -UNDEBUG fuse/test_callbacks.c $(POLICY) $(LDFLAGS) $(FUSE_LIBS) -o "$(BUILD_DIR)/check-mirror"
 	"$(BUILD_DIR)/check-mirror"
 
-install: mirror
+workspace-mount:
+	mkdir -p "$(BUILD_DIR)"
+	pkg-config --exists fuse3 json-c
+	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/workspace.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-workspace-mount"
+
+install: mirror workspace-mount
+	install -Dm755 "$(BUILD_DIR)/nerfs-workspace-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-mirror" "$(DESTDIR)$(PREFIX)/bin/nerfs-mirror"
 	install -Dm755 "$(BUILD_DIR)/session" "$(DESTDIR)$(PREFIX)/bin/nerfs-trace"
 	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/nerfs/LICENSE"

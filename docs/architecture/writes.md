@@ -55,3 +55,33 @@ Replacement requires approval on the controlling terminal and starts a
 database and receipt access. The console uses the local account's
 authority. The broker design still requires a trusted operator surface,
 launcher-assigned origin and isolation from the untrusted workspace.
+
+## Mounted record
+
+The separate writable mount exposes a single file named `record`.
+Run it as the broker's configured workspace UID.
+
+```sh
+nerfs-workspace-mount /path/to/state/client.sock /path/to/mount
+```
+
+From another terminal under the workspace account, run a tool that calls
+`fsync`, such as `dd`.
+
+```sh
+printf 'new record\n' | dd of=/path/to/mount/record conv=fsync
+```
+
+While the writer waits, the operator uses the broker console to inspect and
+approve or revoke the exact proposal. A fresh reader sees the last committed
+generation until the broker commits. An open handle keeps its snapshot.
+Writable handles stage positioned writes and truncation in memory, up to 4096
+bytes. A successful `fsync` confirms the durable generation. A dirty close
+fails and discards staged data. A stale generation returns ESTALE.
+
+The mount keeps one connection through approval and commit. A transport
+failure during commit returns an I/O error and prints the operation ID to
+the mount's stderr for receipt lookup. Reopen after a failed sync. The mount
+has one fixed file and supports buffered edits through read and write
+syscalls. Append, shared writable mappings, file creation and rename are
+outside this interface.

@@ -15,6 +15,7 @@ mount -t proc proc /proc
 trap finish EXIT
 mount -t devtmpfs devtmpfs /dev
 test -c /dev/fuse
+chmod 0666 /dev/fuse
 
 # Verify identical paths in each graph and reject a lookup after withdrawal.
 check_graph() {
@@ -41,6 +42,11 @@ check_graph() {
     if grep -q ' /mnt fuse' /proc/mounts; then return 1; fi
 }
 
+echo "Checking immutable graphs"
 check_graph --live
 check_graph --lab-cellar
+if [ -f /etc/nerfs-workspace-smoke ]; then
+    echo "Checking writable graph"
+    python3 -u -B /usr/bin/smoke_record_mount.py /usr/bin
+fi
 echo NERFS_VM_PASSED

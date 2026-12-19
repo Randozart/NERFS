@@ -7,6 +7,10 @@ from contextlib import closing
 MAX_RECORD_BYTES = 4096
 
 
+class GenerationConflict(ValueError):
+    """The record has changed since the caller took its snapshot."""
+
+
 def initialize(path):
     """Create the record and receipt tables in a caller-owned database."""
     with closing(sqlite3.connect(path)) as db:
@@ -27,6 +31,12 @@ def initialize(path):
             COMMIT;
             """
         )
+
+
+def snapshot(path):
+    """Read the fixed synthetic record and generation from one SQLite row."""
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT generation, contents FROM record WHERE id = 1").fetchone()
 
 
 def committed_generation(path, operation):
@@ -53,7 +63,7 @@ def update_record(db, operation, expected, contents):
         (generation, contents, expected),
     )
     if updated.rowcount != 1:
-        raise ValueError("record generation changed")
+        raise GenerationConflict("record generation changed")
     db.execute("INSERT INTO receipt VALUES (?, ?, ?)", (operation, generation, contents))
     return generation
 

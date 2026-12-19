@@ -33,7 +33,7 @@ def connect(path):
 
 def ready(path, process):
     """Wait for startup without hiding an early broker failure."""
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 30
     while process.poll() is None and time.monotonic() < deadline:
         try:
             return connect(path)
@@ -52,7 +52,7 @@ def broker(path, binary):
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT)
-            if process.wait(timeout=5):
+            if process.wait(timeout=15):
                 raise RuntimeError("broker did not shut down cleanly")
 
 

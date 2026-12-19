@@ -125,3 +125,10 @@ connections. The operator can inspect, withdraw and recover receipts.
 Installed a client for the synthetic broker. It keeps its connection
 through approval and commit and reports when the operator needs to
 recover a receipt.
+
+## 2026-12-19 18:33 CET
+
+Added a separate FUSE mount for the synthetic workspace record. Writes
+remain per-handle until an explicit sync submits the exact replacement
+to the broker. The VM harness exercises the staged writable mount under
+a different guest UID from the operator.

@@ -16,7 +16,9 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from workspace_record import committed_generation, initialize, replace, validate_request
+from workspace_record import (
+    GenerationConflict, committed_generation, initialize, replace, snapshot, validate_request,
+)
 
 PACKET_LIMIT = 16384
 PENDING_NS = 60_000_000_000
@@ -107,11 +109,25 @@ class Broker:
                                 now_ns() + PENDING_NS)
         return {"request": self.serial}
 
-    def commit(self, conn, msg):
-        """Consume the exact approved request and return the durable generation."""
+    def owned(self, conn, msg):
+        """Resolve a request only for the socket that submitted it."""
         proposal = self.pending
         if proposal is None or proposal.owner is not conn or not matches(proposal, msg["request"]):
             raise PermissionError("no matching request")
+        return proposal
+
+    def status(self, conn, msg):
+        """Allow the submitting socket to wait for operator approval."""
+        return {"approved": self.owned(conn, msg).live()}
+
+    def read_snapshot(self):
+        """Return the public synthetic record and its current generation."""
+        generation, contents = snapshot(self.database)
+        return {"generation": generation, "contents": contents.hex()}
+
+    def commit(self, conn, msg):
+        """Consume the exact approved request and return the durable generation."""
+        proposal = self.owned(conn, msg)
         if not proposal.live():
             raise PermissionError("request is unapproved, expired or disconnected")
         self.pending = None
@@ -161,16 +177,29 @@ def dispatch(broker, conn, role, packet):
         broker.discard_expired()
         if role == "operator":
             return broker.operator(conn, msg)
-        if msg["command"] == "propose":
-            return broker.propose(conn, msg)
-        if msg["command"] == "commit":
-            return broker.commit(conn, msg)
+        return client_command(broker, conn, msg)
     except PermissionError:
         return {"error": "denied"}
+    except GenerationConflict:
+        return {"error": "conflict"}
     except (ValueError, KeyError, TypeError, RecursionError):
         return {"error": "invalid"}
     except sqlite3.Error:
         return {"error": "storage outcome unavailable"}
+    return {"error": "denied"}
+
+
+def client_command(broker, conn, msg):
+    """Route fixed synthetic record commands for the dedicated workspace UID."""
+    command = msg["command"]
+    if command == "snapshot":
+        return broker.read_snapshot()
+    if command == "propose":
+        return broker.propose(conn, msg)
+    if command == "status":
+        return broker.status(conn, msg)
+    if command == "commit":
+        return broker.commit(conn, msg)
     return {"error": "denied"}
 
 

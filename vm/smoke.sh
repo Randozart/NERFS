@@ -11,11 +11,14 @@ kernel=$(realpath -e "$1")
 mirror=$(realpath -e "$2")
 test -r "$kernel"
 test -x "$mirror"
+binaries=$(dirname "$mirror")
+workspace=0
+if [ -x "$binaries/nerfs-workspace-mount" ]; then workspace=1; fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/nerfs-vm.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 root=$work/root
-mkdir -p "$root/usr/bin" "$root/proc" "$root/dev" "$root/mnt" "$root/etc"
+mkdir -p "$root/usr/bin" "$root/proc" "$root/dev" "$root/mnt" "$root/etc" "$root/tmp"
 install -m755 vm/init "$root/init"
 
 # Preserve loader paths and library names required by each executable.
@@ -30,21 +33,55 @@ copy_runtime() {
     fi
     awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' "$work/ldd" > "$work/libraries"
     while IFS= read -r library; do
-        install -Dm755 "$library" "$root$library"
+        if [ ! -e "$root$library" ]; then install -Dm755 "$library" "$root$library"; fi
     done < "$work/libraries"
 }
 
 ln -s usr/bin "$root/bin"
-for name in sh mount grep cat sleep fusermount3; do
+ln -s /proc/self/mounts "$root/etc/mtab"
+for name in sh mount grep cat sleep fusermount3 env chmod; do
     copy_runtime "$(command -v "$name")" "$name"
 done
 copy_runtime "$mirror" nerfs-mirror
 
-(cd "$root" && find . -print0 | cpio --null -o --format=newc --quiet) > "$work/initramfs"
+# Add the Python runtime and separate-UID mount test when the staging has it.
+stage_workspace() {
+    copy_runtime "$(command -v python3)" python3
+    copy_runtime "$(command -v setpriv)" setpriv
+    copy_runtime "$(command -v dd)" dd
+    copy_runtime "$binaries/nerfs-workspace-mount" nerfs-workspace-mount
+    install -m4755 "$(command -v fusermount3)" "$root/usr/bin/fusermount3"
+    for module in workspace_broker.py workspace_record.py; do
+        install -m644 "$binaries/../libexec/nerfs/$module" "$root/usr/bin/$module"
+    done
+    ln -s workspace_broker.py "$root/usr/bin/nerfs-broker"
+    chmod 755 "$root/usr/bin/workspace_broker.py"
+    install -m644 fuse/smoke_record_mount.py fuse/smoke_broker.py "$root/usr/bin/"
+    chmod 1777 "$root/tmp"
+    stdlib=$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
+    mkdir -p "$root$stdlib"
+    tar -C "$stdlib" --exclude=site-packages --exclude=__pycache__ --exclude='config-*' -cf "$work/python.tar" .
+    tar -C "$root$stdlib" -xf "$work/python.tar"
+    python3 -m compileall -q -j 2 "$root$stdlib"
+    for extension in _sqlite3 _socket _json _struct select math _posixsubprocess fcntl; do
+        for library in "$stdlib"/lib-dynload/"$extension".*.so; do
+            if [ -f "$library" ]; then
+                copy_runtime "$library" .extension
+            fi
+        done
+    done
+    rm -f "$root/usr/bin/.extension"
+    printf 'root:x:0:0:root:/:/bin/sh\nworkspace:x:1:1:workspace:/:/bin/sh\n' > "$root/etc/passwd"
+    printf 'root:x:0:\nworkspace:x:1:\n' > "$root/etc/group"
+    touch "$root/etc/nerfs-workspace-smoke"
+}
+if [ "$workspace" -eq 1 ]; then stage_workspace; fi
+
+(cd "$root" && find . -print0 | cpio --null -o --format=newc --owner=0:0 --quiet) > "$work/initramfs"
 gzip "$work/initramfs"
-timeout 90 qemu-system-x86_64 -accel tcg -m 256 -display none -serial stdio \
-    -monitor none -nic none -no-reboot -kernel "$kernel" \
-    -initrd "$work/initramfs.gz" -append 'console=ttyS0 quiet rdinit=/init' \
+timeout 300 qemu-system-x86_64 -accel tcg -cpu max -m 384 -display none -serial stdio \
+    -monitor none -nic none -device virtio-rng-pci -no-reboot -kernel "$kernel" \
+    -initrd "$work/initramfs.gz" -append 'console=ttyS0 quiet random.trust_cpu=on rdinit=/init' \
     > "$work/serial" 2>&1 || { cat "$work/serial"; exit 1; }
 cat "$work/serial"
 tr -d '\r' < "$work/serial" > "$work/serial-normalized"

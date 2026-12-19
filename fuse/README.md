@@ -82,7 +82,7 @@ state and cannot control a mount.
 ## Build and stage
 
 Build on Linux with Make, a C compiler, pkg-config, libfuse3 development
-headers, llvm-extract and Clang compatible with Briev IR, Python 3.10+ and a matching Briev compiler and standard library.
+headers, json-c development headers, llvm-extract and Clang compatible with Briev IR, Python 3.10+ and a matching Briev compiler and standard library.
 The build defaults to a sibling briev-lang checkout. Set BRIEV_ROOT and
 BRIEVC for other locations. BUILD_DIR must be writable and executable.
 
@@ -135,7 +135,8 @@ Runtime requires Linux FUSE, libfuse3 and fusermount3. The adapter and trace run
 interactive launcher uses Python 3.10+.
 
 Under PREFIX, install places the mirror and diagnostic trace in bin as
-nerfs-mirror, nerfs-trace, nerfs-absinthe and nerfs-workspace, this guide in share/doc/nerfs/README.md,
+nerfs-mirror, nerfs-trace, nerfs-absinthe, nerfs-workspace, nerfs-broker,
+nerfs-client and nerfs-workspace-mount, this guide in share/doc/nerfs/README.md,
 the trace guide in share/doc/nerfs/trace.md and the GPLv2 license in
 share/licenses/nerfs/LICENSE. The trace guide uses build-tree paths.
 Substitute the installed nerfs-trace executable for the session binary.
