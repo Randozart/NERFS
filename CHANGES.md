@@ -1,0 +1,34 @@
+# Changes
+
+## 2026-12-19 12:23 CET
+
+Added the synthetic namespace in nerfs.py, the Absinthe gate and lease in
+absinthe.py, and deterministic scenarios in test_absinthe.py. The Makefile
+provides `make demo` and `make test`. See the [walkthrough](README.md) and
+[implementation log](docs/plans/2026-12-19-122209-absinthe.md).
+
+## 2026-12-19 12:39 CET
+
+Replaced the direct indulge gate with a glade, absh and the fairy journey.
+fairy.py holds the compass rules, absinthe.py verifies the key and nerfs.py
+separates the mirror rooms. Updated the walkthrough and test_absinthe.py.
+See the [implementation log](docs/plans/2026-12-19-123755-green-fairy.md).
+
+## 2026-12-19 12:59 CET
+
+Added the [architecture](docs/architecture/README.md), threat model and
+evaluation plan. Linked them from the walkthrough and clarified that seven
+diverted routes share one mirror graph. Runtime behavior is unchanged.
+
+## 2026-12-19 13:06 CET
+
+Documented [rituals and the Totem](docs/architecture/rituals.md) and a
+[three-question bridge](docs/architecture/bridge.md). Linked both from
+the architecture and walkthrough and extended the proposed operator trial.
+The simulator is unchanged.
+
+## 2026-12-19 13:19 CET
+
+Added the [incident-access design](docs/architecture/incident-access.md)
+and outage exercises. Clarified the laptop Totem, optional rituals and
+independent recovery exception across the architecture docs. No runtime edits.

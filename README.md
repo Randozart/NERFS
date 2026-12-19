@@ -1,0 +1,101 @@
+# NERFS & Absinthe
+
+> Indulge the Absinthe.
+
+A tabletop version of a peculiar administration ritual. Your Windows facade has
+one way in. Your cellar has one more door than geometry strictly allows.
+
+Read the [architecture overview](docs/architecture/README.md), [threat model](docs/architecture/security.md) and [evaluation plan](docs/architecture/evaluation.md).
+
+Design proposals include [rituals and the Totem](docs/architecture/rituals.md) and [the Bridge of Death](docs/architecture/bridge.md). These commands are outside the current walkthrough.
+
+The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.
+
+## Take a walk
+
+Run `make demo` with Python 3.10+ and Make. No packages or privileges needed.
+At the lab prompt, type these lines. **Never enter a password.** Input is visible.
+
+```text
+wsl
+cd glade
+absh
+ls -a
+cat .fairy
+greet fairy
+take key
+mash fj;kdlsa
+```
+
+If you see **Free probe**, enter `ok` to simulate a successful identity check,
+or `fail` to return to the Mirage. Once the key is warm, follow the default horse-faced insult.
+
+```text
+go north
+go north
+go east
+open door with key
+pass door
+cat ledger
+cd still
+cat recipe
+cd still
+pwd
+```
+
+You should be back in `/cellar`. Wait out the minute and try `cat ledger`
+again. The ledger disappears. Use `leave` to return early or `exit` to quit.
+
+## The paper compass
+
+The fairy gives you the piece. Your paper rule supplies forward and which
+way to turn. The default is north and right, making the side step east.
+For another setup run `python3 -m absinthe --piece knight --forward west --turn left`.
+That knight walks west, west, south.
+
+| Insult | Footsteps |
+| --- | --- |
+| Horse-faced (knight) | Forward, forward, side |
+| Tower (rook) | Forward three times |
+| Crooked bishop | Forward, side, forward, side |
+| Pawn | Forward once |
+
+## Rules of the experiment
+
+- Only `wsl` leaves the Mirage. From WSL, `cd /mnt/c` returns there.
+  Only `absh` in the glade reveals the fairy. Leaving the glade clears the ritual.
+- Greet once. Taking the key asks for a mash and sometimes a simulated
+  identity result. Any nonblank mash counts. Extra probes are free.
+  At that prompt `cancel` clears the ritual and an unexpected answer resets to L0.
+- [The parser](fairy.py) counts ritual actions in order. Looking around is free.
+  A wrong move sticks. Skipping the key, repeating the greeting or passing
+  before opening the door sends you to the reflection.
+- All eight knight paths show the same cellar. Seven share one mirror graph with its own
+  fixtures. Both sides expire 60 seconds after passage, even in the still.
+  The next command then runs in L0. There is no in-shell victory indicator.
+
+The compass is a demo setting visible to the launching process. There is no
+USB device or independent confirmation channel. The tests inspect internal
+room identity to distinguish the two outcomes.
+
+[Absinthe](absinthe.py) owns the session clock and transitions.
+[NERFS](nerfs.py) maps literal names to synthetic files and doors.
+Run `make test` for the [contract examples](test_absinthe.py).
+
+## Before anything gets real
+
+Everything lives in one process. Anyone can read the fixtures or script the
+whole ritual. A mash proves neither identity nor human presence. The dotfile
+is a cue anyone can copy. There is no Bash execution, mount, Wine, WSL,
+password verifier or host access control here.
+
+The first usability experiment is to compare uninterrupted admin tasks with
+and without the lease. Count lost work and extra prompts, including for
+people using paste or assistive input. Never silently redirect real writes
+when a lease expires.
+
+For a systems prototype, start in a disposable VM with synthetic data.
+Keep real authentication on a separate trusted surface before either gate.
+Test that only the WSL namespace can reach the broker, then check open
+handles across expiry before introducing writes. A read-only FUSE adapter
+and Briev contracts for those transitions can follow once the model settles.
