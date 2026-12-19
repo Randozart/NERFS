@@ -16,16 +16,19 @@ briev:
 PREFIX ?= /usr/local
 FUSE_CFLAGS = $(shell pkg-config --cflags fuse3)
 FUSE_LIBS = $(shell pkg-config --libs fuse3)
+POLICY = "$(BUILD_DIR)/policy.o"
 MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 $(FUSE_CFLAGS) -I"$(BUILD_DIR)"
 
 .PHONY: mirror check-mirror install
 mirror: briev
 	pkg-config --exists fuse3
+	llvm-extract --func=step --func=tick_stage --func=remaining --func=fixture "$(BUILD_DIR)/session.ll" -o "$(BUILD_DIR)/policy.bc"
+	clang -O2 -fPIC -c "$(BUILD_DIR)/policy.bc" -o $(POLICY)
 	python3 -B fuse/fixtures.py "$(BUILD_DIR)/session" "$(BUILD_DIR)/fixtures.h"
-	$(MIRROR_CC) fuse/nerfs.c $(LDFLAGS) $(FUSE_LIBS) -o "$(BUILD_DIR)/nerfs-mirror"
+	$(MIRROR_CC) fuse/nerfs.c $(POLICY) $(LDFLAGS) $(FUSE_LIBS) -o "$(BUILD_DIR)/nerfs-mirror"
 
 check-mirror: mirror
-	$(MIRROR_CC) -UNDEBUG fuse/test_callbacks.c $(LDFLAGS) $(FUSE_LIBS) -o "$(BUILD_DIR)/check-mirror"
+	$(MIRROR_CC) -UNDEBUG fuse/test_callbacks.c $(POLICY) $(LDFLAGS) $(FUSE_LIBS) -o "$(BUILD_DIR)/check-mirror"
 	"$(BUILD_DIR)/check-mirror"
 
 install: mirror

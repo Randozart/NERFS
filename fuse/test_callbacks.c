@@ -30,6 +30,34 @@ static void check_tree(void) {
     assert(entries("/", &name, capture, -1, NULL, 0) == -EINVAL);
 }
 
+// Check exact boundaries with an injected boot clock and real Briev functions.
+static void check_deadline(void) {
+    struct timespec start = {100, 500};
+    assert(begin_mirror(start) == 0);
+    assert(advance_mirror((struct timespec){160, 499}) == 0);
+    assert(lease.seconds == 1);
+    assert(advance_mirror((struct timespec){160, 500}) == -EACCES);
+    assert(lease.seconds == 0 && lease.stage == 0);
+    assert(advance_mirror(start) == -EACCES);
+    assert(begin_mirror(start) == 0);
+    assert(advance_mirror((struct timespec){9999, 0}) == -EACCES);
+}
+
+// Verify direct I/O, repeated reads and withdrawal through an open handle.
+static void check_withdrawal(void) {
+    struct timespec now;
+    struct fuse_file_info fi = {0};
+    char buf[10];
+    assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
+    assert(begin_mirror(now) == 0);
+    assert(open_file("/ledger", &fi) == 0 && fi.direct_io);
+    assert(read_file("/ledger", buf, 1, 0, &fi) == 1);
+    withdraw(SIGUSR1);
+    assert(read_file("/ledger", buf, 1, 1, &fi) == -EACCES);
+    assert(open_file("/still/recipe", &fi) == -EACCES);
+    assert(entries("/", NULL, capture, 2, NULL, 0) == -EACCES);
+}
+
 // Confirm that modification flags and out-of-range reads cannot expose data.
 int main(void) {
     check_tree();
@@ -48,5 +76,7 @@ int main(void) {
     assert(read_file("/ledger", buf, sizeof(buf), INT64_MAX, NULL) == 0);
     assert(read_file("/still/recipe", buf, sizeof(buf), sizeof(recipe)-2, NULL) == 1);
     assert(buf[0] == '\n');
+    check_deadline();
+    check_withdrawal();
     return 0;
 }
