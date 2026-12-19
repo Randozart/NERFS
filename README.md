@@ -3,7 +3,7 @@
 > Indulge the Absinthe.
 
 [Install the Linux filesystem](fuse/README.md) to mount a read-only synthetic mirror.
-The Briev trace supplies the mirror fixtures at build time. The interactive
+The Briev trace supplies the mirror fixtures at build time. The optional [live mirror](fuse/README.md#live-mirror) checks a 60-second Briev lease on open and read. The interactive
 Absinthe simulator remains separate from the mount.
 
 Read the [architecture overview](docs/architecture/README.md), [threat model](docs/architecture/security.md) and [evaluation plan](docs/architecture/evaluation.md).
@@ -100,7 +100,7 @@ when a lease expires.
 For a systems prototype, start in a disposable VM with synthetic data.
 Keep real authentication on a separate trusted surface before either gate.
 Test that only the WSL namespace can reach the broker, then check open
-handles across expiry before introducing writes. The static Linux mirror
+handles across expiry before introducing writes. The Linux mirror
 has no access to protected resources.
 
 ## License

@@ -4,7 +4,7 @@
 
 ## Build and run
 
-For `make test`, also install pkg-config, a C compiler and libfuse3 development headers. Use the Briev source checkout with its matching release compiler and standard library. The Makefile defaults to a sibling `../briev-lang` and the writable build directory `/scratch/briev-builds/nerfs`. Override `BRIEV_ROOT`, `BRIEVC` or `BUILD_DIR` as needed. Run from the NERFS root. If the release compiler reports stale sources, rebuild it or select a current debug build with `export BRIEVC=../briev-lang/target/debug/brievc` before running both Make targets. Check the compiler freshness message before relying on its proof report.
+For `make test`, also install pkg-config, a C compiler, llvm-extract, Clang and libfuse3 development headers. Use the Briev source checkout with its matching release compiler and standard library. The Makefile defaults to a sibling `../briev-lang` and the writable build directory `/scratch/briev-builds/nerfs`. Override `BRIEV_ROOT`, `BRIEVC` or `BUILD_DIR` as needed. Run from the NERFS root. If the release compiler reports stale sources, rebuild it or select a current debug build with `export BRIEVC=../briev-lang/target/debug/brievc` before running both Make targets. Check the compiler freshness message before relying on its proof report.
 
 ```sh
 make briev

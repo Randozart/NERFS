@@ -56,3 +56,7 @@ Added [read-only fixture commands](briev/README.md#read-only-fixtures) in briev/
 ## 2026-12-19 16:22 CET
 
 NERFS stands for Non-Euclidean Reactive File System. Added four configurable Briev chess routes and a [Linux mirror](fuse/README.md) with a staged installer. DeepSeek Flash contributed route design and callback test suggestions. The integrated version uses relative directions and an extra bishop stage. Verified with `make test`, a staged install, sanitizer checks and a temporary FUSE mount. The mounted image is static and contains only public synthetic data.
+
+## 2026-12-19 16:32 CET
+
+Published the GPLv2-only baseline at 3ff856d. Added a local [live mirror](fuse/README.md#live-mirror) with the Briev policy linked into FUSE. DeepSeek Flash suggested direct I/O and stale descriptor checks. Verified with make test, sanitizer checks and three staged smoke tests covering static access, withdrawal and expiry.
