@@ -16,8 +16,8 @@ The central question is whether an administrator can reliably tell which resourc
 The [Linux adapter](../../fuse/README.md) embeds the public ledger and recipe
 from two checked Briev traces. The cellar and mirror share visible paths and
 carry distinct fixture IDs. In leased mode, the adapter links four compiled
-Briev policy functions and tracks one lease per mount. Mount selection
-currently uses a CLI option independently of the interactive session.
+Briev policy functions and tracks one lease per mount. Absinthe can select and supervise the mount after passage. Standalone CLI
+options also select either graph for testing.
 
 ### Filesystem milestones
 

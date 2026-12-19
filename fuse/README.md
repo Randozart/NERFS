@@ -15,6 +15,22 @@ Both leased modes replay a built-in Briev journey. Anyone who can run the
 program can select either public graph. The lab accepts no credentials or
 backing directory and serves only embedded fixtures.
 
+## Interactive mount
+
+Run the installed launcher with the installed adapter.
+
+```sh
+"$HOME/.local/bin/nerfs-absinthe" --mount "$HOME/.local/bin/nerfs-mirror"
+```
+
+Follow either journey from the [lab walkthrough](https://github.com/Randozart/NERFS#take-a-walk). After
+`pass door`, the launcher prints a temporary path that ordinary Linux
+tools can read. The lease starts at passage using CLOCK_BOOTTIME, so mount
+startup uses part of the 60 seconds. Use `leave`, `exit` or EOF to detach.
+The FUSE adapter enforces expiry even while the prompt is idle. After expiry
+the next command returns the interactive session to the facade and detaches
+the expired mount.
+
 ## Leased mounts
 
 For manual use, pass one of the lease options before the empty mountpoint.
@@ -81,7 +97,8 @@ The target uses a private staging directory under TMPDIR or /tmp and removes
 it on exit. It runs the static check and tests withdrawal and expiry on both
 leased graphs with the staged binary. Each check creates and detaches its own
 temporary mount using /dev/fuse and fusermount3. Allow just over two minutes
-for the two expiry checks.
+for the two expiry checks. The target also runs both installed interactive
+journeys and checks their cleanup.
 
 To keep a staged copy for inspection, supply your own DESTDIR.
 
@@ -114,11 +131,11 @@ fusermount3 -u "$HOME/nerfs-demo"
 The second still is a relative symlink to its parent. Following it returns
 to the mount root. Normal Linux symlink traversal limits apply. The mount
 uses ro, nodev, nosuid, noexec and default_permissions with no allow_other.
-Runtime requires Linux FUSE, libfuse3 and fusermount3. Neither Python nor
-the Briev checkout is required to run the installed programs.
+Runtime requires Linux FUSE, libfuse3 and fusermount3. The adapter and trace run without Python or a Briev checkout. The
+interactive launcher uses Python 3.10+.
 
 Under PREFIX, install places the mirror and diagnostic trace in bin as
-nerfs-mirror and nerfs-trace, this guide in share/doc/nerfs/README.md,
+nerfs-mirror, nerfs-trace and nerfs-absinthe, this guide in share/doc/nerfs/README.md,
 the trace guide in share/doc/nerfs/trace.md and the GPLv2 license in
 share/licenses/nerfs/LICENSE. The trace guide uses build-tree paths.
 Substitute the installed nerfs-trace executable for the session binary.

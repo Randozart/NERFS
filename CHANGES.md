@@ -90,3 +90,9 @@ withdrawal and expiry checks against the installed mirror.
 The FUSE adapter can mount a leased synthetic cellar as well as the mirror.
 The build checks both Briev traces and gives each graph independent fixture
 IDs. The staged smoke target covers both graphs through both cutoffs.
+
+## 2026-12-19 17:45 CET
+
+Installed the Absinthe lab launcher. A completed passage mounts its
+selected public graph and preserves the original lease start time. The
+staged smoke suite covers both interactive journeys and their teardown.

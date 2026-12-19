@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Local Absinthe simulator. Input is data, never shell syntax."""
 
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from fairy import BEARINGS, CLUES, Journey, begin
+from mount_session import LabMount
 from nerfs import DOORS, FILES, Room, listing
 
 
@@ -118,24 +120,57 @@ class Session:
         return self.room.path
 
 
+def lab_step(session, mount, line):
+    """Apply one command at the same boot-clock instant as FUSE passage."""
+    if mount is None:
+        return session.step(line, time.monotonic())
+    started = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    previous = session.deadline
+    reply = session.step(line, started / 1_000_000_000)
+    if session.deadline == previous:
+        return reply
+    mount.close()
+    if session.deadline is None:
+        return reply
+    try:
+        root = mount.start(session.room == Room.CELLAR, started)
+    except (OSError, RuntimeError):
+        session.reset()
+        mount.close()
+        raise
+    print(f"Mounted lab filesystem at {root}", flush=True)
+    return reply
+
+
 def main() -> None:
     """Run a line-based lab without shell expansion, history or secret prompts."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--piece", choices=CLUES, default="knight")
     parser.add_argument("--forward", choices=BEARINGS, default="north")
     parser.add_argument("--turn", choices=("left", "right"), default="right")
+    parser.add_argument("--mount", metavar="BINARY", help="mount the public graph using this executable")
     args = parser.parse_args()
+    mount = LabMount(args.mount) if args.mount else None
     session = Session(piece=args.piece, forward=args.forward, turn=args.turn)
     print("NERFS lab | Never enter passwords. All identity checks are simulated.")
     print("wsl, ls [-a], cat NAME, cd DOOR, pwd, absh, leave, exit")
+    try:
+        read_commands(session, mount)
+    finally:
+        if mount is not None:
+            mount.close()
+
+
+def read_commands(session, mount):
+    """Read lab commands until exit, interrupt or end of input."""
     while True:
         try:
             line = input("absinthe> " if session.gate else "lab> ").strip()
         except (EOFError, KeyboardInterrupt):
-            break
+            return
         if line == "exit":
-            break
-        print(session.step(line, time.monotonic()))
+            return
+        print(lab_step(session, mount, line), flush=True)
 
 
 if __name__ == "__main__":

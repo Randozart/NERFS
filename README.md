@@ -4,8 +4,8 @@
 
 [Install the Linux filesystem](fuse/README.md) to mount either synthetic graph.
 Briev supplies the fixtures and checks the graph, resource and 60-second lease
-in live mode. Each graph presents the same paths. The interactive Absinthe
-simulator currently runs separately from the mount.
+in live mode. Each graph presents the same paths. The installed Absinthe launcher can
+mount the graph selected by an interactive journey.
 
 Read the [architecture overview](docs/architecture/README.md), [threat model](docs/architecture/security.md) and [evaluation plan](docs/architecture/evaluation.md).
 
@@ -101,8 +101,8 @@ when a lease expires.
 For a systems prototype, start in a disposable VM with synthetic data.
 Keep real authentication on a separate trusted surface before either gate.
 Test that only the WSL namespace can reach the broker, then check open
-handles across expiry before introducing writes. The Linux mirror
-has no access to protected resources.
+handles across expiry before introducing writes. The Linux adapter
+serves embedded lab fixtures.
 
 ## License
 

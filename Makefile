@@ -38,6 +38,9 @@ install: mirror
 	install -Dm644 fuse/README.md "$(DESTDIR)$(PREFIX)/share/doc/nerfs/README.md"
 	sed -E 's/\[([^]]+)\]\([^)]+\)/\1/g' briev/README.md > "$(BUILD_DIR)/trace.md"
 	install -Dm644 "$(BUILD_DIR)/trace.md" "$(DESTDIR)$(PREFIX)/share/doc/nerfs/trace.md"
+	install -Dm755 absinthe.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/absinthe.py"
+	install -m644 fairy.py nerfs.py mount_session.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/"
+	ln -sfnT ../libexec/nerfs/absinthe.py "$(DESTDIR)$(PREFIX)/bin/nerfs-absinthe"
 
 # Stage the normal install and exercise it using disposable mounts.
 smoke-install:
@@ -47,4 +50,5 @@ smoke-install:
 	$(MAKE) install DESTDIR="$$stage"; \
 	for mode in static revoke expire cellar-revoke cellar-expire; do \
 		python3 -B fuse/smoke.py "$$stage$(PREFIX)/bin/nerfs-mirror" "$$mode"; \
-	done
+	done; \
+	python3 -B fuse/smoke_session.py "$$stage$(PREFIX)/bin"

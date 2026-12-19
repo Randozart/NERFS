@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "fixtures.h"
@@ -114,6 +115,26 @@ static int read_file(const char *path, char *buf, size_t size, off_t off,
 }
 
 #ifndef NERFS_CALLBACK_TEST
+// Use the original passage time when the lab launcher supplies it.
+static int passage_time(struct timespec *start) {
+    if (clock_gettime(CLOCK_BOOTTIME, start)) return -1;
+    const char *input = getenv("NERFS_LAB_STARTED_NS");
+    if (!input) return 0;
+    if (*input < '0' || *input > '9') return -1;
+    char *end;
+    errno = 0;
+    unsigned long long ns = strtoull(input, &end, 10);
+    if (errno || *end) return -1;
+    unsigned long long seconds = ns / 1000000000;
+    long nanos = (long)(ns % 1000000000);
+    if (seconds > (unsigned long long)start->tv_sec ||
+        (seconds == (unsigned long long)start->tv_sec && nanos > start->tv_nsec))
+        return -1;
+    start->tv_sec = (time_t)seconds;
+    start->tv_nsec = nanos;
+    return 0;
+}
+
 // Pin a foreground, owner-only, read-only view with no pass-through options.
 int main(int argc, char **argv) {
     int mirror = argc == 3 && !strcmp(argv[1], "--live");
@@ -125,8 +146,11 @@ int main(int argc, char **argv) {
     }
     if (live) {
         struct timespec now;
-        if (signal(SIGUSR1, withdraw) == SIG_ERR || clock_gettime(CLOCK_BOOTTIME, &now)
-            || begin_room(now, cellar ? CELLAR : MIRROR)) return 1;
+        if (signal(SIGUSR1, withdraw) == SIG_ERR || passage_time(&now)
+            || begin_room(now, cellar ? CELLAR : MIRROR) || check_lease()) {
+            fputs("Unable to start an active lab lease.\n", stderr);
+            return 1;
+        }
     }
     const struct fuse_operations ops = {
         .getattr = attributes, .opendir = open_directory,
