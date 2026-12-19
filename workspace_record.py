@@ -63,7 +63,7 @@ def validate_request(operation, expected, contents):
     if not isinstance(operation, str) or not 1 <= len(operation) <= 128:
         raise ValueError("invalid operation ID")
     if not isinstance(contents, bytes):
-        raise ValueError("invalid operation ID or contents")
+        raise TypeError("record contents must be bytes")
     if len(contents) > MAX_RECORD_BYTES or type(expected) is not int or not 0 <= expected < 2**63 - 1:
         raise ValueError("record size or generation out of range")
 
