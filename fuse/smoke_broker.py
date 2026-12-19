@@ -2,6 +2,7 @@
 """Exercise the broker inside a Linux user namespace with mapped UIDs."""
 
 import json
+import select
 import signal
 import socket
 import subprocess
@@ -171,6 +172,36 @@ def verify_accounts(path):
         require(request(wrong, "inspect"), {"error": "unreachable"})
 
 
+def verify_installed_client(path, binary, operator):
+    """Commit through the installed entry point as the mapped client UID."""
+    source = path / "sample"
+    source.write_bytes(b"installed client")
+    source.chmod(0o644)
+    command = ["setpriv", "--reuid=1", "--regid=1", "--clear-groups",
+               binary.with_name("nerfs-client"), path, "installed", "1", source]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as client:
+        try:
+            if not select.select([client.stdout], [], [], 5)[0]:
+                raise RuntimeError("installed client did not propose")
+            line = client.stdout.readline().strip()
+            if not line.startswith("Submitted request "):
+                raise RuntimeError(f"unexpected client output: {line}")
+            proposed = exchange(operator, {"command": "inspect"})
+            require(proposed["contents"], b"installed client".hex())
+            approve(operator, proposed["request"])
+            output, _ = client.communicate("commit\n", timeout=10)
+            require(client.returncode, 0)
+            if "Committed generation 2." not in output:
+                raise RuntimeError(output)
+        finally:
+            if client.poll() is None:
+                client.kill()
+                client.wait(timeout=5)
+    require(exchange(operator, {"command": "receipt", "operation": "installed"}),
+            {"generation": 2})
+
+
 def main(binary):
     """Keep disposable state and both broker lifetimes inside the test."""
     with tempfile.TemporaryDirectory(prefix="nerfs-broker-") as work:
@@ -193,6 +224,7 @@ def main(binary):
                     {"generation": 1})
             require(exchange(operator, {"command": "receipt", "operation": "restart"}),
                     {"generation": None})
+            verify_installed_client(path, binary, operator)
     print("Broker kernel peer identity, approval, revocation, disconnect and restart passed.")
 
 
@@ -200,4 +232,4 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--relay":
         relay(Path(sys.argv[2]))
     else:
-        main(Path(sys.argv[1]).resolve(strict=True))
+        main(Path(sys.argv[1]).absolute())

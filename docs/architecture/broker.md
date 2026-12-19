@@ -17,6 +17,14 @@ nerfs-broker /path/to/state --client-uid 100001
 nerfs-broker /path/to/state --operator
 ```
 
+Run the installed client as the configured client UID. It submits a
+bounded file and waits for the operator to inspect and approve the
+request. Enter `commit` at the client prompt after approval.
+
+```sh
+nerfs-client /path/to/state record-1 0 /path/to/synthetic-input
+```
+
 The client socket uses Unix `SOCK_SEQPACKET` with one JSON object per
 packet. The client must hold the same connection from proposal through
 commit. The operator console accepts one JSON object per line.
@@ -63,5 +71,6 @@ unshare --map-root-user --map-auto python3 -B "$stage/smoke_broker.py" \
     "$stage/usr/bin/nerfs-broker" --expiry
 ```
 
-The test creates disposable broker state. It exercises the server under
-three mapped UIDs and waits 60 seconds for real lease expiry.
+The test creates disposable broker state, exercises the server under
+three mapped UIDs, and commits through the installed client. With
+`--expiry`, it waits 60 seconds for real lease expiry.

@@ -119,3 +119,9 @@ exercise the console through a controlling terminal.
 Added an installed local broker for one synthetic record. Separate Unix
 socket roles bind one-shot approval to distinct peer UIDs and both live
 connections. The operator can inspect, withdraw and recover receipts.
+
+## 2026-12-19 18:14 CET
+
+Installed a client for the synthetic broker. It keeps its connection
+through approval and commit and reports when the operator needs to
+recover a receipt.
