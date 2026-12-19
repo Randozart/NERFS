@@ -35,10 +35,24 @@ Use `take` after greeting for the nonsense gate. Use `take-id` to select the ide
 
 The middle stages are 14, 15, 15, 6. The first mash unlocks the simulated verdict. Extra mashes cost nothing. Only `ok` after a mash gives the key. An early verdict, `fail` or unexpected answer resets to 0. Cancellation during either prompt returns to 2 and clears prior progress. These tokens exercise a model, never a real identity check.
 
-The numeric event IDs in `decode` follow the valid route, with the same ID for both north steps. `leave` resets any stage. At stage 5, `cancel` returns to the glade and any other non-mash answer resets. Elsewhere in the active ritual a wrong move diverts, and early passage selects the mirror. Both destinations hold until reset.
+The numeric event IDs in `decode` follow the valid route, with the same ID for both north steps. `leave` resets any stage. At stage 5, `cancel` returns to the glade and any other non-mash answer resets. Elsewhere in the active ritual a wrong move diverts, and early passage selects the mirror. Both destinations hold until expiry, leave or revocation.
 
-This subset consumes ritual events only. Unknown tokens count as wrong actions during the ritual. Do not pipe shell commands into it. Inspection commands, other pieces and compass settings, expiry and filesystem navigation remain in the [Python simulator](../absinthe.py). No host access is granted.
+This subset consumes ritual events only. Unknown tokens count as wrong actions during the ritual. Do not pipe shell commands into it. Inspection commands, other pieces and compass settings, real elapsed time and filesystem navigation remain in the [Python simulator](../absinthe.py). No host access is granted.
+
+## Time and revocation
+
+A passage into stage 11 or 13 starts a 60-second lease. Each `tick` advances the simulated clock one second. A tick outside those rooms preserves the current stage, including a pending challenge. Waiting at the terminal has no effect. Activity and repeated passage never renew an existing lease.
+
+Try this in Bash after building. The last three stages should be 11, 0 and 1.
+
+```bash
+/scratch/briev-builds/nerfs/session wsl glade absh greet take mash north north east open pass     $(printf 'tick %.0s' {1..59}) pass tick wsl
+```
+
+At tick 60 the trace reports the Mirage immediately. Python checks the deadline on its next command, so the differential test samples it with `pwd` at each corresponding second. The next `wsl` starts a fresh visit.
+
+`revoke` models a withdrawal at any stage. It clears the current lease and pending progress, even if repeated. It has the same reset outcome as voluntary `leave`. The trace accepts both as synthetic events. There is no trusted clock, real revocation channel, or enforcement on OS handles.
 
 ## Verification boundary
 
-With brievc 1.0.0, `--verify-bodies` proves the declared numeric `step` postcondition under its input bounds. This covers stage bounds, constrained forward movement, reset, the required probe before an identity verdict and the required predecessor for cellar entry. It does not establish full equivalence with the simulator. The verifier skips string decoding and the stateful trace node. [Runtime tests](../test_briev.py) cover complete traces, early passage, cancellation, sticky diversion and all eight destination comparisons against Python for each gate.
+With brievc 1.0.0, `--verify-bodies` proves the numeric postconditions of `step`, `tick_stage` and `remaining` under their declared input bounds. The latter two specify expiry at equality and the countdown update. This covers stage bounds, constrained forward movement, reset, the required probe before an identity verdict and the required predecessor for cellar entry. It does not establish full equivalence with the simulator. The verifier skips string decoding and the stateful trace node. [Runtime tests](../test_briev.py) cover complete traces, early passage, cancellation, sticky diversion and all eight destination comparisons against Python for each gate.

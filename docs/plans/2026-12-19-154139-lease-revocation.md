@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-19T15:41:39+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "completed"
 baseline_commit: "288225fd5308df38daddc64bb59e6747d81a7a34"
 supersedes: []
 superseded_by: []
@@ -36,3 +36,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 ## Change history
 
 - 2026-12-19T15:41:39+01:00 — Plan created before implementation.
+
+- 2026-12-19T15:46:22+01:00 — Three numeric proofs and 21 tests passed. Clock ticks consume no challenge input and revocation clears the lease. A guarded-call warning did not reproduce in isolated builds. No new confirmed compiler defect. Final make test, Praetor and evidence.py run/status in /tmp/nerfs-lease.YoTDv4.
