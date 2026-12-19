@@ -96,3 +96,8 @@ IDs. The staged smoke target covers both graphs through both cutoffs.
 Installed the Absinthe lab launcher. A completed passage mounts its
 selected public graph and preserves the original lease start time. The
 staged smoke suite covers both interactive journeys and their teardown.
+
+## 2026-12-19 17:49 CET
+
+Added an isolated QEMU smoke test for both leased graphs. The guest verifies
+fixture reads and withdrawal with the staged filesystem adapter.
