@@ -12,6 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import mappings
+import namespace
 
 
 def check_view(root):
@@ -63,6 +64,7 @@ def check_closure(root, process, mode):
     ):
         if first.read(1) != b"B" or second.read(1) != b"A":
             raise RuntimeError("initial read failed")
+        checks = namespace.prepare(stack, root)
         probes = mappings.prepare(stack, first, second)
         if mode == "static":
             mappings.inspect(stack, probes, first, second, False)
@@ -77,6 +79,9 @@ def check_closure(root, process, mode):
         denied(lambda: second.read(1))
         denied(lambda: (root / "ledger").read_bytes())
         denied(lambda: os.listdir(root))
+        for operation, _ in checks:
+            denied(operation)
+        root.stat()
         mappings.inspect(stack, probes, first, second, True)
 
 

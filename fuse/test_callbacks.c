@@ -11,12 +11,17 @@ static void *copy_then_interrupt(void *dst, const void *src, size_t count);
 enum interruption { NONE, EXPIRE, REVOKE_NOW };
 static enum interruption pending;
 
-// Inject loss after the actual copy, before the final authorization.
-static void *copy_then_interrupt(void *dst, const void *src, size_t count) {
-    memcpy(dst, src, count);
+// Trigger the armed event while building a callback reply.
+static void interrupt_reply(void) {
     if (pending == EXPIRE) lease.start.tv_sec -= 60;
     if (pending == REVOKE_NOW) withdraw(SIGUSR1);
     pending = NONE;
+}
+
+// Trigger closure immediately after copying a file or link target.
+static void *copy_then_interrupt(void *dst, const void *src, size_t count) {
+    memcpy(dst, src, count);
+    interrupt_reply();
     return dst;
 }
 
@@ -41,6 +46,35 @@ static int capture(void *buf, const char *name, const struct stat *st, off_t nex
     assert(next == 3);
     *(const char **)buf = name;
     return 1;
+}
+
+// Simulate a full directory buffer at the time of closure.
+static int interrupt_fill(void *buf, const char *name, const struct stat *st,
+                          off_t next, enum fuse_fill_dir_flags flags) {
+    int full = capture(buf, name, st, next, flags);
+    interrupt_reply();
+    return full;
+}
+
+// Reject pending directory batches and link targets on independent mounts.
+static void check_namespace(enum interruption event) {
+    struct timespec now;
+    const char *name = NULL;
+    char target[] = "xxxx";
+    withdrawn = 0;
+    assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
+    assert(begin_mirror(now) == 0);
+    assert(open_directory("/", NULL) == 0);
+    pending = event;
+    assert(entries("/still", &name, interrupt_fill, 2, NULL, 0) == -EACCES);
+    assert(name && !strcmp(name, "recipe") && pending == NONE);
+    assert(open_directory("/", NULL) == -EACCES);
+    withdrawn = 0;
+    assert(begin_mirror(now) == 0);
+    pending = event;
+    assert(follow("/still/still", target, 3) == -EACCES);
+    assert(pending == NONE && !memcmp(target, "\0\0\0x", 4));
+    assert(follow("/still/still", target, 3) == -EACCES);
 }
 
 // Check all public node types without requiring a mount.
@@ -110,5 +144,7 @@ int main(void) {
     check_withdrawal();
     withdrawn = 0; // Independent mount fixture.
     check_interruption(REVOKE_NOW);
+    check_namespace(EXPIRE);
+    check_namespace(REVOKE_NOW);
     return 0;
 }

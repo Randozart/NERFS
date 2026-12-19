@@ -45,8 +45,21 @@ static int follow(const char *path, char *buf, size_t size) {
     if (check_lease()) return -EACCES;
     if (strcmp(path, "/still/still")) return -EINVAL;
     if (!size) return -EINVAL;
-    snprintf(buf, size, "..");
+    size_t count = size > 2 ? 2 : size - 1;
+    memcpy(buf, "..", count);
+    buf[count] = 0;
+    if (check_lease()) {
+        memset(buf, 0, count);
+        return -EACCES;
+    }
     return 0;
+}
+
+// Allow root metadata for cleanup without granting new directory handles.
+static int open_directory(const char *path, struct fuse_file_info *fi) {
+    (void)fi;
+    if (check_lease()) return -EACCES;
+    return strcmp(path, "/") && strcmp(path, "/still") ? -ENOTDIR : 0;
 }
 
 // Return resumable directory offsets if a caller's buffer fills.
@@ -61,7 +74,8 @@ static int entries(const char *path, void *buf, fuse_fill_dir_t fill, off_t off,
     for (off_t i = off; i < 4; ++i) {
         if (fill(buf, names[i], NULL, i + 1, 0)) break;
     }
-    return 0;
+    // A negative reply discards the entire directory batch in libfuse.
+    return check_lease();
 }
 
 // Reject modification requests even when called independently of the mount.
@@ -109,7 +123,8 @@ int main(int argc, char **argv) {
             || begin_mirror(now)) return 1;
     }
     const struct fuse_operations ops = {
-        .getattr = attributes, .readdir = entries, .readlink = follow,
+        .getattr = attributes, .opendir = open_directory,
+        .readdir = entries, .readlink = follow,
         .open = open_file, .read = read_file
     };
     char *options = live
