@@ -3,6 +3,7 @@
 
 import errno
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -38,18 +39,61 @@ def check_write_refusal(ledger):
             raise
 
 
+def denied(operation):
+    """Fail if a closed mount releases data or accepts a fresh open."""
+    try:
+        operation()
+    except OSError as error:
+        if error.errno == errno.EACCES:
+            return
+        raise
+    raise RuntimeError("closed session still permits access")
+
+
+def check_closure(root, process, mode):
+    """Hold two descriptions and a duplicate through real expiry or withdrawal."""
+    with (
+        (root / "ledger").open("rb", buffering=0) as first,
+        (root / "still/recipe").open("rb", buffering=0) as second,
+        os.fdopen(os.dup(first.fileno()), "rb", buffering=0) as duplicate,
+    ):
+        if first.read(1) != b"B" or second.read(1) != b"A":
+            raise RuntimeError("initial read failed")
+        if mode == "expire":
+            time.sleep(60.1)
+        else:
+            process.send_signal(signal.SIGUSR1)
+            time.sleep(0.1)
+        denied(lambda: os.pread(first.fileno(), 1, 0))
+        denied(lambda: os.pread(duplicate.fileno(), 1, 6))
+        denied(lambda: second.read(1))
+        denied(lambda: (root / "ledger").read_bytes())
+        denied(lambda: os.listdir(root))
+
+
+def await_mount(root, process):
+    """Require a running daemon and a visible FUSE mount."""
+    deadline = time.monotonic() + 15
+    while not root.is_mount():
+        if process.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("mirror did not mount")
+        time.sleep(0.05)
+
+
 def main():
     """Mount only the test process's mirror and detach it even on failure."""
     binary = Path(sys.argv[1]).resolve(strict=True)
+    mode = sys.argv[2] if len(sys.argv) > 2 else "static"
+    if mode not in ("static", "expire", "revoke"):
+        raise ValueError("use static, expire or revoke")
+    options = [] if mode == "static" else ["--live"]
     root = Path(tempfile.mkdtemp(prefix="nerfs-mount-"))
-    process = subprocess.Popen([binary, root], cwd=root.parent)
+    process = subprocess.Popen([binary, *options, root], cwd=root.parent)
     try:
-        deadline = time.monotonic() + 15
-        while not root.is_mount():
-            if process.poll() is not None or time.monotonic() >= deadline:
-                raise RuntimeError("mirror did not mount")
-            time.sleep(0.05)
+        await_mount(root, process)
         check_view(root)
+        if options:
+            check_closure(root, process, mode)
     finally:
         if root.is_mount():
             subprocess.run(["fusermount3", "-u", str(root)], check=True, timeout=15)
@@ -57,7 +101,7 @@ def main():
             process.terminate()
         process.wait(timeout=15)
         root.rmdir()
-    print("Mirror read, loop, write refusal and unmount passed.")
+    print(f"{mode} mirror checks and unmount passed.")
 
 
 if __name__ == "__main__":
