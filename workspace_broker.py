@@ -119,7 +119,7 @@ class Broker:
             raise ValueError("expected operation ID")
         expected = msg["expected"]
         if type(expected) is not int:
-            raise ValueError("expected integer generation")
+            raise TypeError("expected integer generation")
         encoded = msg["contents"]
         if not isinstance(encoded, str):
             raise TypeError("expected hex contents")

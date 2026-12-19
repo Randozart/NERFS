@@ -8,7 +8,11 @@ from pathlib import Path
 
 import workspace_policy as policy
 from workspace_record import (
-    MAX_RECORD_BYTES, committed_generation, initialize, replace, validate_request,
+    MAX_RECORD_BYTES,
+    committed_generation,
+    initialize,
+    replace,
+    validate_request,
 )
 
 

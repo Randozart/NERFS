@@ -57,7 +57,7 @@ def validate_request(operation, expected, contents):
     if not isinstance(contents, bytes):
         raise TypeError("record contents must be bytes")
     if type(expected) is not int:
-        raise ValueError("record size or generation out of range")
+        raise TypeError("expected integer generation")
     accepted = policy.record_validate(
         policy.encode_operation(operation), expected, policy.encode_payload(contents)
     )
