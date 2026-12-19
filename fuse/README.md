@@ -135,7 +135,7 @@ Runtime requires Linux FUSE, libfuse3 and fusermount3. The adapter and trace run
 interactive launcher uses Python 3.10+.
 
 Under PREFIX, install places the mirror and diagnostic trace in bin as
-nerfs-mirror, nerfs-trace and nerfs-absinthe, this guide in share/doc/nerfs/README.md,
+nerfs-mirror, nerfs-trace, nerfs-absinthe and nerfs-workspace, this guide in share/doc/nerfs/README.md,
 the trace guide in share/doc/nerfs/trace.md and the GPLv2 license in
 share/licenses/nerfs/LICENSE. The trace guide uses build-tree paths.
 Substitute the installed nerfs-trace executable for the session binary.

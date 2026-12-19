@@ -38,8 +38,21 @@ This narrow contract supports testing loss and retry before exposing a
 general-purpose write interface. POSIX partial writes, rename, mmap
 writes and host-backed resources each require their own contracts.
 
-The repository includes a standalone storage prototype and tests for lease
-rollback, process exit before commit and retries after a lost reply. The
-storage API expects the workspace controller to supply the admission check.
-Connecting that controller to a trusted approval path is a separate
-milestone.
+## Local lab console
+
+The installed `nerfs-workspace` command operates on a database in a
+directory controlled by the local operator.
+
+```sh
+work=$(mktemp -d)
+printf 'synthetic record\n' > "$work/input"
+nerfs-workspace "$work/workspace.sqlite" init
+nerfs-workspace "$work/workspace.sqlite" replace example 0 "$work/input"
+nerfs-workspace "$work/workspace.sqlite" receipt example
+```
+
+Replacement requires approval on the controlling terminal and starts a
+60-second boot-clock lease. Local filesystem permissions govern
+database and receipt access. The console uses the local account's
+authority. The broker design still requires a trusted operator surface,
+launcher-assigned origin and isolation from the untrusted workspace.

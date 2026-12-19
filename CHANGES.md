@@ -107,3 +107,9 @@ fixture reads and withdrawal with the staged filesystem adapter.
 Added a transactional synthetic record store and documented its commit and
 retry semantics. Tests cover lease loss, process interruption and receipt
 recovery.
+
+## 2026-12-19 17:55 CET
+
+Installed the synthetic workspace console, with terminal approval for
+record replacement and a separate receipt query. The staged smoke tests
+exercise the console through a controlling terminal.
