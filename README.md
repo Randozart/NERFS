@@ -11,7 +11,7 @@ Design proposals include [rituals and the Totem](docs/architecture/rituals.md) a
 
 The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.
 
-The [Briev session trace](briev/README.md) runs the default knight journey as a compiled state machine. The interactive demo still uses Python.
+The [Briev session trace](briev/README.md) runs the default knight journey and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The interactive demo still uses Python.
 
 ## Take a walk
 

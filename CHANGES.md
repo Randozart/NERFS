@@ -48,3 +48,7 @@ Added deterministic lease expiry and revocation to [the Briev trace](briev/READM
 ## 2026-12-19 15:53 CET
 
 Applied GPL-2.0-only to the project and pinned the existing author identity locally. Added [Briev room navigation](briev/README.md) with separate lease and position state. DeepSeek Flash suggested graph separation and boundary cases. Added Python comparisons, expiry and fresh-entry tests in test_briev.py. Verified with `make briev` and `make test`.
+
+## 2026-12-19 16:02 CET
+
+Added [read-only fixture commands](briev/README.md#read-only-fixtures) in briev/session.bv and five tests in test_briev.py. DeepSeek Flash proposed graph-specific identifiers and boundary cases. All reads resolve to synthetic literals. Used `make briev` and `make test` with the current debug compiler.

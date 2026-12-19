@@ -1,10 +1,10 @@
 # Briev session trace
 
-[session.bv](session.bv) is an executable model of the default north/right knight walk with either simulated gate. It emits internal position numbers for testing. Keep this output away from the simulated shell, where both destinations look alike.
+[session.bv](session.bv) is an executable model of the default north/right knight walk with either simulated gate. Each argument produces one line. Reads print text and other events print internal position numbers for testing. Keep this output away from the simulated shell, where both destinations look alike.
 
 ## Build and run
 
-Use the Briev source checkout with its matching release compiler and standard library. The Makefile defaults to a sibling `../briev-lang` and the writable build directory `/scratch/briev-builds/nerfs`. Override `BRIEV_ROOT`, `BRIEVC` or `BUILD_DIR` as needed. Run from the NERFS root.
+Use the Briev source checkout with its matching release compiler and standard library. The Makefile defaults to a sibling `../briev-lang` and the writable build directory `/scratch/briev-builds/nerfs`. Override `BRIEV_ROOT`, `BRIEVC` or `BUILD_DIR` as needed. Run from the NERFS root. If the release compiler reports stale sources, rebuild it or select a current debug build with `export BRIEVC=../briev-lang/target/debug/brievc` before running both Make targets. Check the compiler freshness message before relying on its proof report.
 
 ```sh
 make briev
@@ -37,7 +37,28 @@ The middle stages are 14, 15, 15, 6. The first mash unlocks the simulated verdic
 
 The numeric event IDs in `decode` follow the valid route, with the same ID for both north steps. `leave` resets any stage. At stage 5, `cancel` returns to the glade and any other non-mash answer resets. Elsewhere in the active ritual a wrong move diverts, and early passage selects the mirror. Both destinations hold until expiry, leave or revocation.
 
-This subset consumes ritual events only. Unknown tokens count as wrong actions during the ritual. Do not pipe shell commands into it. Inspection commands, other pieces and compass settings, real elapsed time and file contents remain in the [Python simulator](../absinthe.py). No host access is granted.
+The trace accepts normalized events and the read commands below. Unknown tokens count as wrong actions during the ritual. Do not pipe shell commands into it. Other pieces and compass settings, interactive input and real elapsed time remain in the [Python simulator](../absinthe.py). No host access is granted.
+
+## Read-only fixtures
+
+Pass each inspection command as **one argument**. From the project root after building, try the following.
+
+```sh
+/scratch/briev-builds/nerfs/session wsl glade absh 'ls -a' 'cat .fairy' greet take mash north north east open pass 'cat ledger' still 'cat recipe' revoke 'cat recipe'
+```
+
+The last read prints `No such file.`. Replacing east with west selects the mirror, which shows the same text. Trace positions still reveal the internal route for testing.
+
+| View | Readable names | Lease requirement |
+| --- | --- | --- |
+| Mirage, WSL home | `welcome.txt` in the Mirage, `notes` in WSL | None |
+| Glade | `.fairy` after `absh` | None |
+| Cellar or mirror root | `ledger` | 1–60 seconds remaining |
+| Either still | `recipe` | 1–60 seconds remaining |
+
+`ls` lists files and doors. `ls -a` includes the revealed fairy. `cat NAME` matches only an exact fixture name in the current room. Missing names, alternate spellings and paths produce the same miss. Reads never advance a journey or extend a lease. A pending challenge consumes any read command as an invalid answer, so that argument prints reset position 0.
+
+The numeric selector assigns 1111 and 1116 to the cellar root and still, and 1313 and 1317 to their mirror counterparts. Its contract returns zero on every other combination of graph, location, lifetime and request. The renderer uses shared literal text for corresponding fixtures. No host paths are opened and no file handles are created.
 
 ## Room navigation
 
@@ -68,4 +89,4 @@ At tick 60 the trace reports the Mirage immediately. Python checks the deadline 
 
 ## Verification boundary
 
-With brievc 1.0.0, `--verify-bodies` proves the numeric postconditions of `step`, `navigate`, `tick_stage` and `remaining` under their declared input bounds. The navigation contract restricts each leased stage to its own root and still. The last two specify expiry at equality and the countdown update. This covers stage bounds, constrained forward movement, reset, the required probe before an identity verdict and the required predecessor for cellar entry. It does not establish full equivalence with the simulator. The verifier skips string decoding and the stateful trace node. [Runtime tests](../test_briev.py) cover complete traces, early passage, cancellation, sticky diversion and all eight destination comparisons against Python for each gate.
+With brievc 1.0.0, `--verify-bodies` proves the numeric postconditions of `step`, `navigate`, `tick_stage` and `remaining` under their declared input bounds. A fifth numeric contract, `fixture`, checks the leased selection described above. The navigation contract restricts each leased stage to its own root and still. `tick_stage` and `remaining` specify expiry at equality and the countdown update. This covers stage bounds, constrained forward movement, reset, the required probe before an identity verdict and the required predecessor for cellar entry. It does not establish full equivalence with the simulator. The verifier skips string decoding and the stateful trace node. Text rendering is tested at runtime and has no formal proof. [Runtime tests](../test_briev.py) cover complete traces, early passage, cancellation, sticky diversion and all eight destination comparisons against Python for each gate.

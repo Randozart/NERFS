@@ -20,7 +20,7 @@ The test harness sees which room was selected. A user reading the printed replie
 
 ### 1. Check the transition model
 
-The [first compiled slice](../../briev/session.bv) covers the default knight and both synthetic gates. Fourteen integration tests cover all eight knight destinations under each gate, simulated lease expiry, explicit revocation and separate room walks. The [trace guide](../../briev/README.md) explains clock sampling and the proof boundary. Extend the comparisons to file reads and non-default compasses. Feed the model and Python dispatcher the same traces, including interruption, repeated commands and exact deadline equality. Compare the internal destination, lease and public reply independently. Any mismatch needs a documented decision about which contract to change before using the model as a reference.
+The [first compiled slice](../../briev/session.bv) covers the default knight and both synthetic gates. Nineteen integration tests cover all eight knight destinations under each gate, simulated lease expiry, explicit revocation, separate room walks, and read-only fixture lookup and listing. The [trace guide](../../briev/README.md) explains clock sampling and the proof boundary. Extend the comparisons to non-default compasses. Feed the model and Python dispatcher the same traces, including interruption, repeated commands and exact deadline equality. Compare the internal destination, lease and public reply independently. Any mismatch needs a documented decision about which contract to change before using the model as a reference.
 
 ### 2. Establish confinement before adding a filesystem
 

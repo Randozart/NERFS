@@ -30,3 +30,7 @@ The trace still uses the normal standard library. The verifier checks the numeri
 ## 2026-12-19 15:53 CET
 
 [Briev #318](https://github.com/Randozart/briev-lang/issues/318) tracks a verifier skip when a parameter shadows a global. Two standalone builds produced the same runtime output but different proof counts. Naming the navigation parameter `location` and the global `position` restored verification.
+
+## 2026-12-19 16:02 CET
+
+[Briev #319](https://github.com/Randozart/briev-lang/issues/319) records two unproved loop exit conditions from std/string.bv. A standalone build reproduced both diagnostics and returned the expected values for four example strings. The release compiler reported stale sources, so verification used the current debug build.
