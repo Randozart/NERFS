@@ -34,3 +34,7 @@ The trace still uses the normal standard library. The verifier checks the numeri
 ## 2026-12-19 16:02 CET
 
 [Briev #319](https://github.com/Randozart/briev-lang/issues/319) records two unproved loop exit conditions from std/string.bv. A standalone build reproduced both diagnostics and returned the expected values for four example strings. The release compiler reported stale sources, so verification used the current debug build.
+
+## 2026-12-19 16:40 CET
+
+[Briev #320](https://github.com/Randozart/briev-lang/issues/320) tracks skipped numeric proofs for first-match tables. A standalone guard and table printed the same result on 611ca0f22. Only the guard proved. Converting the seven numeric bodies together reduced the project proof count from seven to zero.

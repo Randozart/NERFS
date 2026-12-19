@@ -6,43 +6,48 @@ import "std/string.bv";
 
 // Decode the public trace alphabet. Zero denotes an unrecognized event.
 defn decode(token: String) [true][term >= 0 && term <= 28] -> Int {
-    when token == "wsl" { term 1; };
-    when token == "glade" { term 2; };
-    when token == "absh" { term 3; };
-    when token == "greet" { term 4; };
-    when token == "take" { term 5; };
-    when token == "mash" { term 6; };
-
-    when token == "open" { term 9; };
-    when token == "pass" { term 10; };
-    when token == "leave" { term 11; };
-    when token == "cancel" { term 12; };
-    when token == "take-id" { term 13; };
-    when token == "ok" { term 14; };
-    when token == "fail" { term 15; };
-    when token == "tick" { term 16; };
-    when token == "revoke" { term 17; };
-    when token == "still" { term 18; };
-    when token == ".." { term 19; };
-    when token == "/mnt/c" { term 20; };
-    when token == "ls" { term 21; };
-    when token == "ls -a" { term 22; };
-    when token == "cat welcome.txt" { term 23; };
-    when token == "cat notes" { term 24; };
-    when token == "cat .fairy" { term 25; };
-    when token == "cat ledger" { term 26; };
-    when token == "cat recipe" { term 27; };
-    when starts_with(token, "cat ") { term 28; };
-    term 0;
+    term match token {
+        "wsl" => 1,
+        "glade" => 2,
+        "absh" => 3,
+        "greet" => 4,
+        "take" => 5,
+        "mash" => 6,
+        "open" => 9,
+        "pass" => 10,
+        "leave" => 11,
+        "cancel" => 12,
+        "take-id" => 13,
+        "ok" => 14,
+        "fail" => 15,
+        "tick" => 16,
+        "revoke" => 17,
+        "still" => 18,
+        ".." => 19,
+        "/mnt/c" => 20,
+        "ls" => 21,
+        "ls -a" => 22,
+        "cat welcome.txt" => 23,
+        "cat notes" => 24,
+        "cat .fairy" => 25,
+        "cat ledger" => 26,
+        "cat recipe" => 27,
+        _ => {
+            when starts_with(token, "cat ") { term 28; };
+            0
+        },
+    };
 };
 
 // Cardinal numbers run clockwise. Zero denotes a non-direction.
 defn bearing(token: String) [true][term >= 0 && term <= 4] -> Int {
-    when token == "north" { term 1; };
-    when token == "east" { term 2; };
-    when token == "south" { term 3; };
-    when token == "west" { term 4; };
-    term 0;
+    term match token {
+        "north" => 1,
+        "east" => 2,
+        "south" => 3,
+        "west" => 4,
+        _ => 0,
+    };
 };
 
 // Convert absolute directions into the two legal relative moves.
@@ -219,34 +224,40 @@ defn fixture(s: Int, location: Int, seconds: Int, request: Int)
 
 // Render only synthetic literals. No input string is ever a host path.
 defn inspect_room(s: Int, resource: Int, request: Int) -> String {
-    when request == 21 || request == 22 {
-        when resource == 1111 || resource == 1313 { term "ledger  still"; };
-        when resource == 1116 || resource == 1317 { term "recipe  still  .."; };
-        when s == 0 { term "welcome.txt"; };
-        when s == 1 { term "notes  /mnt/c  glade"; };
-        when (s >= 2 && s <= 12 && s != 11) || s == 18 {
-            when s != 2 && request == 22 { term ".fairy  .."; };
-            term "..";
-        };
-        term "No such file.";
+    when {
+        request == 21 || request == 22 => {
+            when {
+                resource == 1111 || resource == 1313 => { term "ledger  still"; },
+                resource == 1116 || resource == 1317 => { term "recipe  still  .."; },
+                s == 0 => { term "welcome.txt"; },
+                s == 1 => { term "notes  /mnt/c  glade"; },
+                (s >= 2 && s <= 12 && s != 11) || s == 18 => {
+                    when {
+                        s != 2 && request == 22 => { term ".fairy  .."; },
+                        _ => { term ".."; },
+                    };
+                },
+                _ => { term "No such file."; },
+            };
+        },
+        resource == 1111 || resource == 1313 => { term "Batch 42. Wormwood accounted for."; },
+        resource == 1116 || resource == 1317 => { term "Anise, fennel, and an improbable amount of geometry."; },
+        s == 0 && request == 23 => { term "Windows facade. Try wsl."; },
+        s == 1 && request == 24 => { term "Drink in the glade."; },
+        ((s >= 3 && s <= 12 && s != 11) || s == 18) && request == 25 => { term "A tiny voice demands a proper greeting. Try greet fairy."; },
+        _ => { term "No such file."; },
     };
-    when resource == 1111 || resource == 1313 { term "Batch 42. Wormwood accounted for."; };
-    when resource == 1116 || resource == 1317 { term "Anise, fennel, and an improbable amount of geometry."; };
-    when s == 0 && request == 23 { term "Windows facade. Try wsl."; };
-    when s == 1 && request == 24 { term "Drink in the glade."; };
-    when ((s >= 3 && s <= 12 && s != 11) || s == 18) && request == 25 {
-        term "A tiny voice demands a proper greeting. Try greet fairy.";
-    };
-    term "No such file.";
 };
 
 // Parse one optional leading profile. Invalid settings stop the trace.
 defn piece_code(token: String) [true][term >= 0 && term <= 4] -> Int {
-    when token == "knight" { term 1; };
-    when token == "rook" { term 2; };
-    when token == "bishop" { term 3; };
-    when token == "pawn" { term 4; };
-    term 0;
+    term match token {
+        "knight" => 1,
+        "rook" => 2,
+        "bishop" => 3,
+        "pawn" => 4,
+        _ => 0,
+    };
 };
 
 let selected_piece: Int = 1;
@@ -265,9 +276,7 @@ node trace [cursor < arg_count()]
     when cursor == 1 && arg(1) == "--profile" {
         selected_piece = piece_code(arg(2));
         forward_axis = bearing(arg(3));
-        turn_sign = 0;
-        when arg(4) == "left" { turn_sign = -1; };
-        when arg(4) == "right" { turn_sign = 1; };
+        turn_sign = match arg(4) { "left" => -1, "right" => 1, _ => 0 };
         cursor = 5;
         when selected_piece == 0 || forward_axis == 0 || turn_sign == 0 {
             println!("Invalid profile.");
@@ -283,19 +292,22 @@ node trace [cursor < arg_count()]
             when move_code == expected_move(selected_piece, stage) { action = move_code; };
         };
         let prior: Int = stage;
-        when action == 16 {
-            stage = tick_stage(stage, seconds_left);
-        };
         // A pending prompt consumes every answer, even a read request.
         let reading: Bool = action >= 21 && prior != 5 && prior != 14 && prior != 15;
-        when action != 16 && !reading { stage = step(stage, action, selected_piece); };
+        when {
+            action == 16 => { stage = tick_stage(stage, seconds_left); },
+            !reading => { stage = step(stage, action, selected_piece); },
+            _ => {},
+        };
         seconds_left = remaining(prior, stage, seconds_left, action);
         position = navigate(stage, position, action);
-        when reading {
-            let resource: Int = fixture(stage, position, seconds_left, action);
-            println!(inspect_room(stage, resource, action));
+        when {
+            reading => {
+                let resource: Int = fixture(stage, position, seconds_left, action);
+                println!(inspect_room(stage, resource, action));
+            },
+            _ => { println!(position); },
         };
-        when !reading { println!(position); };
         cursor = cursor + 1;
     };
     term;

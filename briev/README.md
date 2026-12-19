@@ -114,3 +114,11 @@ At tick 60 the trace reports the Mirage immediately. Python checks the deadline 
 ## Verification boundary
 
 With brievc 1.0.0, `--verify-bodies` proves the numeric postconditions of `step`, `navigate`, `tick_stage` and `remaining` under their declared input bounds. A fifth numeric contract, `fixture`, checks the leased selection described above. The navigation contract restricts each leased stage to its own root and still. `tick_stage` and `remaining` specify expiry at equality and the countdown update. This covers stage bounds, constrained forward movement, reset, the required probe before an identity verdict and the required predecessor for cellar entry. It does not establish full equivalence with the simulator. Two more numeric contracts cover cardinal rotation and the expected move at each walking stage. The verifier skips string decoding, piece and bearing parsing and the stateful trace node. Text rendering is tested at runtime and has no formal proof. [Runtime tests](../test_briev.py) cover complete traces, early passage, cancellation, sticky diversion and all eight destination comparisons against Python for each gate.
+
+## Branches
+
+Use `match` for literal tokens and `when { ... }` for first-match predicates.
+The seven verified numeric definitions retain individual returning guards
+until [Briev #320](https://github.com/Randozart/briev-lang/issues/320) is resolved.
+Profile parsing and event processing are independent because a single
+iteration can do both.
