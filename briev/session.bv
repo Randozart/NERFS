@@ -1,9 +1,9 @@
-// Normalized events for the default knight and nonsense gate.
+// Normalized events for the default knight and both synthetic gates.
 // Trace stage numbers are test observations, never authorization decisions.
 import "std/cli.bv";
 
 // Decode the public trace alphabet. Zero denotes an unrecognized event.
-defn decode(token: String) [true][term >= 0 && term <= 12] -> Int {
+defn decode(token: String) [true][term >= 0 && term <= 15] -> Int {
     when token == "wsl" { term 1; };
     when token == "glade" { term 2; };
     when token == "absh" { term 3; };
@@ -16,6 +16,9 @@ defn decode(token: String) [true][term >= 0 && term <= 12] -> Int {
     when token == "pass" { term 10; };
     when token == "leave" { term 11; };
     when token == "cancel" { term 12; };
+    when token == "take-id" { term 13; };
+    when token == "ok" { term 14; };
+    when token == "fail" { term 15; };
     term 0;
 };
 
@@ -23,14 +26,32 @@ defn decode(token: String) [true][term >= 0 && term <= 12] -> Int {
 // 8..10 expect east, open and pass. Only 10 can enter the cellar.
 // A wrong ritual diverts to 12, whose only destination is mirror 13.
 defn step(s: Int, action: Int)
-    [s >= 0 && s <= 13]
-    [term >= 0 && term <= 13
+    [s >= 0 && s <= 15]
+    [term >= 0 && term <= 15
      && (term != 11 || s == 11 || (s == 10 && action == 10))
      && (action != 11 || term == 0)
      && (s != 12 || term == 12 || term == 13 || term == 0)
-     && (term <= s || term == 12 || term == 13 || (term == s + 1 && ((s <= 6 && action == s + 1) || (s >= 7 && s <= 10 && action == s))))
+     && (term <= s || term == 12 || term == 13 || term == 14 || term == 15
+         || (term == s + 1 && ((s <= 6 && action == s + 1) || (s >= 7 && s <= 10 && action == s))))
+     && (s != 4 || action != 13 || term == 14)
+     && (s < 14 || action != 6 || term == 15)
+     && (s < 14 || action != 12 || term == 2)
+     && (s != 15 || action != 14 || term == 6)
+     && (term != 14 || (s == 4 && action == 13))
+     && (term != 15 || ((s == 14 || s == 15) && action == 6))
+     && (term != 6 || (s == 5 && action == 6) || (s == 15 && action == 14))
+     && (s < 14 || term == 0 || term == 6 || term == 15 || (term == 2 && action == 12))
      && (s != 0 || term == 0 || (action == 1 && term == 1))] -> Int {
     when action == 11 { term 0; };
+    // take-id selects the identity gate for this trace. Only a probe
+    // moves 14 to 15. Further probes are free until a simulated verdict.
+    when s == 4 && action == 13 { term 14; };
+    when s >= 14 {
+        when action == 12 { term 2; };
+        when action == 6 { term 15; };
+        when s == 15 && action == 14 { term 6; };
+        term 0;
+    };
     when s <= 6 && action == s + 1 { term s + 1; };
     when s <= 2 { term s; };
     // A pending key prompt consumes its answer before the adventure parser.
@@ -48,7 +69,7 @@ let stage: Int = 0;
 let cursor: Int = 1;
 
 // Consume exactly one argument per firing and expose the resulting stage.
-node trace [cursor < arg_count()][stage >= 0 && stage <= 13] {
+node trace [cursor < arg_count()][stage >= 0 && stage <= 15] {
     stage = step(stage, decode(arg(cursor)));
     println!(stage);
     cursor = cursor + 1;
