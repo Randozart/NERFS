@@ -147,6 +147,10 @@ def _validate_request_types(request):
 
 def _prepare_request(kind, operation, request):
     """Validate one request and obtain its Briev-owned canonical key."""
+    if type(kind) is not int:
+        raise TypeError("kind must be an integer")
+    if not isinstance(request, NodeRequest):
+        raise TypeError("request must be a NodeRequest")
     _validate_request_types(request)
     operation_hex = _encode_text(operation, "operation")
     source_hex = _encode_text(request.source, "source")
@@ -160,6 +164,11 @@ def _prepare_request(kind, operation, request):
     if not request_key:
         raise ValueError("invalid node request")
     return request_key
+
+
+def canonical_key(kind, operation, request):
+    """Return the Briev-owned canonical request key without mutating storage."""
+    return _prepare_request(kind, operation, request)
 
 
 def _connect(path):
@@ -346,6 +355,12 @@ def _record_receipt(db, operation, request_key, generation):
     )
 
 
+def _require_admission(admit):
+    """Enforce one caller-supplied storage admission boundary."""
+    if admit is not None and not admit():
+        raise PermissionError("workspace lease closed")
+
+
 class Storage:
     """Transactional multi-node synthetic storage with durable receipts."""
 
@@ -354,15 +369,18 @@ class Storage:
         self.path = str(Path(path))
         initialize(self.path)
 
-    def _execute(self, kind, operation, request):
+    def _execute(self, kind, operation, request, admit=None):
         """Run one serialized operation and apply Briev's decision."""
         validate_operation(operation)
         request_key = _prepare_request(kind, operation, request)
         with closing(_connect(self.path)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
+            # Check authority under the writer lock and again before returning.
+            _require_admission(admit)
             replayed = _replay_if_recorded(db, operation, request_key)
             if replayed is not None:
+                _require_admission(admit)
                 return replayed
             source_row = _node_row(db, request.source)
             target_exists = 0
@@ -372,7 +390,12 @@ class Storage:
             generation = _result(kind, request.expected)
             _mutate(db, kind, request, source_row, generation)
             _record_receipt(db, operation, request_key, generation)
+            _require_admission(admit)
             return generation
+
+    def apply(self, kind, operation, request, admit=None):
+        """Apply one normalized NodeRequest through Briev-owned policy."""
+        return self._execute(kind, operation, request, admit=admit)
 
     def create(self, operation, name, contents):
         """Create a previously absent node at generation one."""

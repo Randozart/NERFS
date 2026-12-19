@@ -143,3 +143,45 @@ compiled Briev policy libraries (`libnerfs-workspace.so`, `libnerfs-scope.so`,
 `libnerfs-nodes.so`, `libnerfs-audit.so`) and their Python adapters. The trace guide uses build-tree paths.
 Substitute the installed nerfs-trace executable for the session binary.
 No service, fstab entry, setuid program or startup mount is installed.
+
+
+## Multi-node workspace and signed sessions
+
+The writable single-record mount above remains `nerfs-workspace-mount`. The
+installed package also includes `nerfs-nodes-mount CLIENT_SOCKET MOUNTPOINT`,
+which exposes the broker's flat multi-node namespace: reads show committed
+generations, create/write/truncate stage through broker approval, `fsync`
+commits a full replacement, dirty close reports `EIO`, stale generations
+report `ESTALE`, and rename/unlink wait for exact operator approval. Append
+and truncate-only operations are available through the broker RPC rather
+than pathname APIs; `O_APPEND` is rejected by the mount. See
+[the write contract](../docs/architecture/writes.md#mounted-node-namespace).
+
+`nerfs-session` is the signed lab launcher:
+
+```sh
+nerfs-session --client-uid 100001 \
+  --workspace ws-demo --allow-operation node: \
+  --scope-prefix --scope-uses 4 --scope-ttl 60 \
+  --state /path/to/operator-state \
+  --workspace-dir /path/to/client-work \
+  --signing-key /path/to/launcher.pem \
+  --public-key /path/to/launcher.pub \
+  --sandbox setpriv -- /bin/sh
+```
+
+It creates the operator-owned state tree, signs an Ed25519 origin grant,
+starts `nerfs-broker` with the signed bundle and launches the command under
+a distinct UID with `no_new_privs`, resource limits and a scrubbed
+environment. `--sandbox bwrap` adds namespace and read-only runtime
+confinement; `--network isolated` requires bwrap; `--landlock` is available
+in setpriv mode. Without `--signing-key` the keypair is explicitly
+ephemeral and is not production identity. Run it only where the launcher
+can drop privileges (root, CAP_SETUID or a user namespace).
+
+Installed paths now also include `libnerfs-origin.so`, `libnerfs-nodes.so`,
+`nerfs-nodes-mount`, `nerfs-session`, `nerfs-nodes` and the Python adapters
+`workspace_nodes_rpc.py`, `workspace_origin.py`, `workspace_isolation.py` and
+`workspace_session.py`. The QEMU smoke exercises the multi-node mount and
+signed session; `make smoke-install` checks the host stage, graph mounts,
+console and node console.

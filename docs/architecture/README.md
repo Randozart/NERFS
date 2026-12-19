@@ -1,6 +1,6 @@
 # NERFS and Absinthe architecture
 
-**Status · 19 December 2026** · The Python lab, Briev trace and leased Linux graphs exist. The systems design below is a proposal for a disposable VM. No component currently protects host data.
+**Status · 20 December 2026** · The Python lab, Briev trace, leased Linux graphs, scoped broker, multi-node synthetic store and signed launcher sessions exist. The systems design below is a proposal for a disposable VM. No component currently protects real host data.
 
 The central question is whether an administrator can reliably tell which resources they control while someone observing the shell cannot tell from the ritual alone. Two requirements pull in opposite directions. A convincing mirror hides mistakes. A good administration tool helps people notice them before they act. The proposed design gives the operator a separate way to verify the target.
 
@@ -29,14 +29,26 @@ CLOCK_BOOTTIME readings, JSON adaptation and SQLite transactions. The
 numeric boundary contracts are verified; string scans and stateful C ABI
 exports are exercised through the compiled-library and VM tests.
 
-Three companion Briev policy modules are now built alongside it:
+Four companion Briev policy modules are now built alongside it:
 [briev/scope.bv](../../briev/scope.bv) owns the launcher-assigned workspace
 and operation scope, use budget and strict deadline;
 [briev/nodes.bv](../../briev/nodes.bv) owns multi-node name/payload rules,
-canonical request keys, replay decisions and generation transitions; and
+canonical request keys, replay decisions and generation transitions;
 [briev/audit.bv](../../briev/audit.bv) owns the audit vocabulary and strict
-UTF-8 field validation. The Python hosts continue to own Unix sockets,
-SQLite transactions, clocks and the FUSE interface.
+UTF-8 field validation; and [briev/origin.bv](../../briev/origin.bv) owns
+signed-origin field bounds, fixed-width hex and strict deadline/liveness
+checks. The Python hosts continue to own Unix sockets, SQLite transactions,
+OpenSSL Ed25519 operations, clocks and the FUSE interface.
+
+[workspace_broker.py](../../workspace_broker.py) now routes multi-node
+proposals and commits through the same one-shot approval state machine, and
+`nerfs-nodes-mount` presents the brokered node namespace as a flat directory
+of files. [workspace_origin.py](../../workspace_origin.py) signs and verifies
+launcher origin grants with OpenSSL Ed25519. [workspace_isolation.py](../../workspace_isolation.py)
+and [workspace_session.py](../../workspace_session.py) provide a lab session
+launcher with scrubbed environments, resource limits, distinct-UID execution,
+optional namespaces and Landlock. None of these is a production identity or
+WSL/Wine boundary; see [security.md](security.md).
 
 ### Filesystem milestones
 
@@ -49,7 +61,9 @@ SQLite transactions, clocks and the FUSE interface.
 | Isolated lab workspace | Exercise launcher, origin binding and scoped authorization in a disposable Linux VM with synthetic fixtures. Verify the trusted operator path and independent recovery. |
 | [Persistent storage](writes.md) | Verify a fixed synthetic record replacement through commit, cancellation and lost-reply recovery. |
 | Scoped broker authorization | Verify launcher-assigned workspace/operation scope, use exhaustion, expiry, audit records and fail-closed operator inspection in a separate-UID run and disposable VM. |
-| Multi-node synthetic store | Verify create, replace, append, truncate, rename and delete with per-node generations, durable receipts and `nerfs-nodes`. |
+| Multi-node synthetic store | Verify create, replace, append, truncate, rename and delete with per-node generations, durable receipts, `nerfs-nodes`, broker approval and `nerfs-nodes-mount`. |
+| Signed launcher origin | Verify Ed25519 scope/deadline/nonce/client-UID grants, replay rejection and origin metadata in audit and inspection. |
+| Isolated lab launcher | Verify scrubbed environment, distinct UID/GID, no_new_privs, rlimits and optional bubblewrap/Landlock in disposable tests; no claim of WSL, hardware identity, trusted display or independent recovery. |
 
 One Python process reads lines, updates a session and prints strings. The labels L0, L1 and L2 describe rooms in that process. The only separation between rooms is the program's control flow.
 
@@ -126,4 +140,4 @@ These are candidate responsibilities. The [first Briev trace](../../briev/README
 
 ## Decision history
 
-The [initial lab](../plans/2026-12-19-122209-absinthe.md) introduced WSL entry and leases. The [fairy change](../plans/2026-12-19-123755-green-fairy.md) moved the mash to key pickup and the lease to passage. The [architecture plan](../plans/2026-12-19-125831-architecture.md) records the rationale for separating those lab events from future authorization.
+The [initial lab](../plans/2026-12-19-122209-absinthe.md) introduced WSL entry and leases. The [fairy change](../plans/2026-12-19-123755-green-fairy.md) moved the mash to key pickup and the lease to passage. The [architecture plan](../plans/2026-12-19-125831-architecture.md) records the rationale for separating those lab events from future authorization. The [multi-node signed isolation plan](../plans/2026-12-19-233815-multi-node-signed-isolation.md) records the broker routing, signed origin and launcher-hardening increment.

@@ -13,7 +13,7 @@ Design proposals include [rituals and the Totem](docs/architecture/rituals.md) a
 
 The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.
 
-The [Briev session trace](briev/README.md) runs all four chess journeys and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The workspace broker, launcher scope, multi-node policy and audit vocabulary compile from Briev; `nerfs-nodes` exercises the multi-node synthetic store. The interactive demo still uses Python.
+The [Briev session trace](briev/README.md) runs all four chess journeys and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The workspace broker, launcher scope, multi-node policy, audit vocabulary and signed-origin field policy compile from Briev. `nerfs-nodes` is the standalone node console; the broker also serves `nerfs-nodes-mount` and `nerfs-workspace-mount`, while `nerfs-session` launches a signed, isolated lab session. The interactive demo still uses Python.
 
 ## Take a walk
 
@@ -85,6 +85,45 @@ room identity to distinguish the two outcomes.
 [Absinthe](absinthe.py) owns the session clock and transitions.
 [NERFS](nerfs.py) maps literal names to synthetic files and doors.
 Run `python3 -B -m unittest test_absinthe` for the [contract examples](test_absinthe.py).
+
+## Multi-node workspace and signed sessions
+
+The writable workspace has two installed FUSE surfaces. `nerfs-workspace-mount`
+keeps the original single `/record` file. `nerfs-nodes-mount` exposes a flat
+directory of named synthetic nodes through the same broker approval state
+machine:
+
+```sh
+nerfs-broker STATE --client-uid 100001
+nerfs-nodes-mount STATE/client.sock /path/to/mount
+```
+
+A workspace-UID process can list and read nodes. Creating, writing with
+`fsync`, renaming and unlinking each wait for an exact operator approval; a
+dirty close discards staged bytes, a stale generation returns `ESTALE`, and
+the operator can resolve durable receipts with `node_receipt`. See
+[the write contract](docs/architecture/writes.md#mounted-node-namespace).
+
+For a signed launcher session, `nerfs-session` creates an operator-owned
+state tree, signs an Ed25519 origin grant with OpenSSL, starts the broker on
+that exact grant and launches the requested command as a distinct UID with a
+scrubbed environment, resource limits and optional namespace or Landlock
+confinement:
+
+```sh
+nerfs-session --client-uid 100001 \
+  --workspace ws-demo --allow-operation node: --scope-prefix \
+  --scope-uses 4 --scope-ttl 60 \
+  --state /path/to/operator-state --workspace-dir /path/to/client-work \
+  --signing-key /path/to/launcher.pem --public-key /path/to/launcher.pub \
+  --sandbox setpriv -- /bin/sh
+```
+
+The grant binds workspace, operation, prefix, uses, client UID, session
+nonce, boot-clock deadline and public-key ID. A software key is not hardware
+identity; see [signed origin and isolation](docs/architecture/security.md)
+and [incident access](docs/architecture/incident-access.md) for the remaining
+production limits.
 
 ## Before anything gets real
 

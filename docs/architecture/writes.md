@@ -102,10 +102,39 @@ returns its recorded result, while the same ID with a different normalized
 request is rejected. Writers use `BEGIN IMMEDIATE` with `PRAGMA synchronous=FULL`;
 a stale expected generation is a conflict and leaves all nodes unchanged.
 
-This store is currently a local console/library milestone. The single-record
-broker protocol and `nerfs-workspace-mount` still expose only `/record`; a
-multi-node broker protocol and multi-file FUSE namespace remain follow-up
-integration work.
+The store is now wired into the broker and FUSE surfaces. `nerfs-nodes` is
+the standalone console; the same SQLite schema is mounted through the
+broker as a multi-node namespace with one-shot approval, per-node durable
+receipts and the same Briev transition policy. `nerfs-workspace-mount`
+remains the single-record `/record` compatibility surface, while
+`nerfs-nodes-mount` exposes the flat node namespace.
+
+## Mounted node namespace
+
+`nerfs-nodes-mount CLIENT_SOCKET MOUNTPOINT` presents a flat root directory
+owned by the workspace UID, with one regular file per node name and no
+subdirectories, links, special files or xattrs. Names are strict UTF-8,
+1–64 scalars, single-component and free of controls, `/`, `\`, `.` and `..`.
+Reads fetch the committed snapshot; create submits an empty node creation
+for approval; writes and truncates stage privately under an open handle and
+commit as a full replacement only on `fsync`. A dirty close reports `EIO`
+and never submits. A stale generation reports `ESTALE`; a denied or expired
+approval reports `EACCES`. `rename` and `unlink` submit an immediate exact
+broker proposal and wait for operator approval. Rename does not overwrite an
+existing destination and only supports flags zero. `O_APPEND` and
+pathname-only `truncate(2)` are rejected; append and truncate are available
+through the broker RPC for explicit callers. A pre-existing handle keeps its
+original node name, so a concurrent rename or unlink fails closed at commit
+instead of following a moved node. The root directory is mode `0700` so
+`default_permissions` allows create, unlink and rename to reach the brokered
+callbacks; the read-only `/record` mount keeps its `0500` root.
+
+The broker serves both record and node commands from one process and permits
+only one pending request at a time. Every node commit uses the same Briev
+approval/lease state machine as `/record`; exact request binding uses the
+SHA-256 of the Briev canonical node request key while scope matching uses
+the logical node operation ID. A stale conflict consumes a reserved scope
+use fail-closed.
 
 ## Mounted record
 

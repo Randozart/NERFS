@@ -48,6 +48,14 @@ check_graph --lab-cellar
 if [ -f /etc/nerfs-workspace-smoke ]; then
     echo "Checking writable graph"
     python3 -u -B /usr/bin/smoke_record_mount.py /usr/bin
+    if [ -f /usr/bin/smoke_nodes_mount.py ]; then
+        echo "Checking multi-node broker and mount"
+        python3 -u -B /usr/bin/smoke_nodes_mount.py /usr/bin
+    fi
+    if [ -f /usr/bin/smoke_origin_session.py ]; then
+        echo "Checking signed origin session and isolation"
+        python3 -u -B /usr/bin/smoke_origin_session.py /usr/bin
+    fi
     echo "Checking scoped broker, audit and repeated interrupt"
     python3 -u -B /usr/bin/smoke_broker.py /usr/bin/nerfs-broker
 fi

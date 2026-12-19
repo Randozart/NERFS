@@ -73,3 +73,29 @@ Authenticate the responder, record the reason, limit access to the repair and al
 | P2 | Synthetic environments, canary events and optional rituals | Evaluate detection and operator mistakes against a direct approval baseline. Keep production credentials and data out of decoys. |
 
 See the [incident exercises](evaluation.md#incident-exercises) for proposed thresholds and the [security contracts](security.md) for grant semantics.
+
+
+## Lab progress against this proposal (20 December 2026)
+
+The current lab has the beginning of the access path, not the emergency
+path. `nerfs-session` creates a disposable signed session and a separate UID
+workspace without requiring an external USB or keyboard mash, and the
+broker derives its scope/deadline from the verified Ed25519 grant. The VM
+smoke checks the signed grant, audit metadata, cleanup, distinct-UID process
+launch and resource limits. This keeps ordinary lab work predictable and
+does not obstruct operations with a puzzle.
+
+Still required before relying on it during a production incident:
+
+- a host-enforced WSL-only entrance and a Windows/Wine facade that receives
+  no protected handles;
+- a device-bound identity (or an explicitly chosen emergency policy) and a
+  trusted operator display that shows the actual broker target and expiry;
+- an independent management console that can repair a failed broker, WSL or
+  isolation layer without asking the failed system for a grant;
+- retention and reconciliation of audit evidence outside the affected host;
+- a deliberate policy for real secrets, emergency activation and post-incident
+  revocation.
+
+No component here should be used with production credentials or real
+protected data yet.

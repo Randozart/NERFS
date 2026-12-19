@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Signed origin-grant policy. Python owns OpenSSL Ed25519 signatures,
+// canonical JSON and filesystem publication; this module owns grant bounds,
+// strict field formats and the deadline/liveness predicates.
+import "glue/c.bv";
+
+let origin_max_uses: Int = 1024;
+let origin_max_ttl_ns: Int = 86400000000000;
+let origin_max_issued_ns: Int = 9223285636854775807;
+let origin_max_client_uid: Int = 4294967294;
+
+// A live grant excludes its exact deadline, matching the broker lease.
+defn origin_live_gate(now_ns: Int, deadline_ns: Int)
+    [true]
+    [(term == 0 || term == 1) && ((term == 1) == (now_ns < deadline_ns))] -> Int {
+    when now_ns < deadline_ns { term 1; };
+    term 0;
+};
+
+// Subtract only after the caller has established a strictly positive span.
+defn origin_remaining_after(now_ns: Int, deadline_ns: Int)
+    [now_ns >= 0 && deadline_ns > now_ns]
+    [term == deadline_ns - now_ns] -> Int {
+    term deadline_ns - now_ns;
+};
+
+// Lowercase hexadecimal is the lossless host representation of raw bytes.
+defn origin_hex_char(code: Int) [true][term == true || term == false] -> Bool {
+    term (code >= 48 && code <= 57) || (code >= 97 && code <= 102);
+};
+
+// Scan hex digits until the declared end or the first non-hex byte.
+defn origin_hex_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index >= length { term 0; };
+    when !origin_hex_char(byte_at(text, index)) { term 1; };
+    term origin_hex_scan(text, index + 1, length);
+};
+
+defn origin_hex_nibble(code: Int) [true][term >= 0 && term <= 15] -> Int {
+    when code >= 48 && code <= 57 { term code - 48; };
+    when code >= 97 && code <= 102 { term code - 87; };
+    term 0;
+};
+
+defn origin_hex_byte(text: String, index: Int)
+    [true][term >= 0 && term <= 255] -> Int {
+    term origin_hex_nibble(byte_at(text, index)) * 16
+        + origin_hex_nibble(byte_at(text, index + 1));
+};
+
+// Any UTF-8 continuation byte has the form 10xxxxxx.
+defn origin_cont_byte(value: Int) [true][term == true || term == false] -> Bool {
+    term (value & 192) == 128;
+};
+
+// Return the byte width of one valid UTF-8 scalar at a hex byte offset.
+defn origin_utf8_width(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 4] -> Int {
+    when index < 0 || index + 1 >= length { term 0; };
+    let first: Int = origin_hex_byte(text, index);
+    when first < 128 { term 1; };
+    when first >= 194 && first <= 223 {
+        when index + 4 <= length && origin_cont_byte(origin_hex_byte(text, index + 2)) {
+            term 2;
+        };
+        term 0;
+    };
+    when first >= 224 && first <= 239 {
+        when index + 6 > length { term 0; };
+        let second: Int = origin_hex_byte(text, index + 2);
+        let third: Int = origin_hex_byte(text, index + 4);
+        when !origin_cont_byte(second) || !origin_cont_byte(third) { term 0; };
+        when first == 224 && (second < 160 || second > 191) { term 0; };
+        when first == 237 && (second < 128 || second > 159) { term 0; };
+        term 3;
+    };
+    when first >= 240 && first <= 244 {
+        when index + 8 > length { term 0; };
+        let second: Int = origin_hex_byte(text, index + 2);
+        let third: Int = origin_hex_byte(text, index + 4);
+        let fourth: Int = origin_hex_byte(text, index + 6);
+        when !origin_cont_byte(second) || !origin_cont_byte(third)
+            || !origin_cont_byte(fourth) { term 0; };
+        when first == 240 && (second < 144 || second > 191) { term 0; };
+        when first == 244 && (second < 128 || second > 143) { term 0; };
+        term 4;
+    };
+    term 0;
+};
+
+// Count UTF-8 code points with a bounded ceiling and no String txn loop.
+defn origin_utf8_count_loop(text: String, index: Int, length: Int,
+                            count: Int, ceiling: Int)
+    [true][term >= -1] -> Int {
+    when count > ceiling { term -1; };
+    when index >= length { term count; };
+    let width: Int = origin_utf8_width(text, index, length);
+    when width == 0 { term -1; };
+    term origin_utf8_count_loop(text, index + width * 2, length,
+        count + 1, ceiling);
+};
+
+// Accept lowercase UTF-8-hex text with an inclusive code-point range.
+defn origin_valid_utf8_hex(text: String, minimum: Int, maximum: Int)
+    [true][term == true || term == false] -> Bool {
+    when minimum < 1 || maximum < minimum || maximum > 256 { term false; };
+    let length: Int = text::Length;
+    when length % 2 != 0 || length > 2048 { term false; };
+    when origin_hex_scan(text, 0, length) != 0 { term false; };
+    let count: Int = origin_utf8_count_loop(text, 0, length, 0, maximum);
+    term count >= minimum && count <= maximum;
+};
+
+// Return one when the decoded byte at a hex offset is an ASCII hex digit.
+defn origin_decoded_hex_char(text: String, index: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    let code: Int = origin_hex_byte(text, index);
+    when code >= 48 && code <= 57 { term 1; };
+    when code >= 97 && code <= 102 { term 1; };
+    term 0;
+};
+
+// Scan the decoded bytes of a hex string for lowercase ASCII hex digits.
+// The outer CStr is already hexadecimal, so this second pass rejects
+// non-ASCII characters of the right byte length that hex_scan would admit.
+defn origin_decoded_hex_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index + 1 >= length { term 0; };
+    when origin_decoded_hex_char(text, index) == 0 { term 1; };
+    term origin_decoded_hex_scan(text, index + 2, length);
+};
+
+// Accept exactly the declared number of lowercase ASCII hex digits.
+defn origin_hex_exact(text: String, digits: Int)
+    [true][term == true || term == false] -> Bool {
+    when digits < 1 || digits > 256 { term false; };
+    when text::Length != digits * 2 { term false; };
+    term origin_decoded_hex_scan(text, 0, text::Length) == 0;
+};
+
+// Expose the fixed bounds for hosts that build a launcher view.
+export defn nerfs_origin_max_uses() -> Int {
+    term origin_max_uses;
+};
+
+export defn nerfs_origin_max_ttl_ns() -> Int {
+    term origin_max_ttl_ns;
+};
+
+// Validate the exact addition used by a signed issued/deadline pair.
+export defn nerfs_origin_deadline_ok(issued_ns: Int, ttl_ns: Int,
+                                     deadline_ns: Int) -> Int {
+    when issued_ns < 0 { term 0; };
+    when issued_ns > origin_max_issued_ns { term 0; };
+    when ttl_ns <= 0 { term 0; };
+    when ttl_ns > origin_max_ttl_ns { term 0; };
+    when deadline_ns == issued_ns + ttl_ns { term 1; };
+    term 0;
+};
+
+// Return one strictly between issuance and the exact deadline.
+export defn nerfs_origin_live(now_ns: Int, issued_ns: Int,
+                              deadline_ns: Int) -> Int {
+    when issued_ns < 0 || deadline_ns <= issued_ns || now_ns < issued_ns {
+        term 0;
+    };
+    term origin_live_gate(now_ns, deadline_ns);
+};
+
+// Validate all numeric grant fields without performing signature checks.
+// Version one, uses 1..1024, Linux UID range and at most a 24-hour TTL.
+export defn nerfs_origin_fields_valid(version: Int, uses: Int, client_uid: Int,
+                                      issued_ns: Int, deadline_ns: Int) -> Int {
+    when version != 1 { term 0; };
+    when uses < 1 || uses > origin_max_uses { term 0; };
+    when client_uid < 0 || client_uid > origin_max_client_uid { term 0; };
+    when issued_ns < 0 || issued_ns > origin_max_issued_ns { term 0; };
+    when deadline_ns <= issued_ns { term 0; };
+    let ttl_ns: Int = origin_remaining_after(issued_ns, deadline_ns);
+    when ttl_ns > origin_max_ttl_ns { term 0; };
+    term 1;
+};
+
+// Validate one UTF-8 text field encoded as lowercase hex.
+export defn nerfs_origin_text_ok(text_hex: CStr, minimum: Int,
+                                 maximum: Int) -> Int {
+    let text: String = text_hex as String;
+    when origin_valid_utf8_hex(text, minimum, maximum) { term 1; };
+    term 0;
+};
+
+// Validate a fixed-width lowercase hex field (nonce, key id or signature).
+export defn nerfs_origin_hex_exact(text_hex: CStr, digits: Int) -> Int {
+    let text: String = text_hex as String;
+    when origin_hex_exact(text, digits) { term 1; };
+    term 0;
+};

@@ -48,27 +48,31 @@ copy_runtime "$mirror" nerfs-mirror
 stage_workspace() {
     copy_runtime "$(command -v python3)" python3
     copy_runtime "$(command -v setpriv)" setpriv
+    copy_runtime "$(command -v prlimit)" prlimit
+    copy_runtime "$(command -v openssl)" openssl
     copy_runtime "$(command -v dd)" dd
     copy_runtime "$binaries/nerfs-workspace-mount" nerfs-workspace-mount
+    copy_runtime "$binaries/nerfs-nodes-mount" nerfs-nodes-mount
     install -m4755 "$(command -v fusermount3)" "$root/usr/bin/fusermount3"
-    for module in workspace_policy.py workspace_scope.py workspace_broker.py workspace_client.py workspace_record.py workspace_audit.py; do
+    for module in workspace_policy.py workspace_scope.py workspace_broker.py workspace_client.py workspace_record.py workspace_audit.py workspace_nodes.py workspace_nodes_rpc.py workspace_origin.py workspace_isolation.py workspace_session.py; do
         install -m644 "$binaries/../libexec/nerfs/$module" "$root/usr/bin/$module"
     done
-    chmod 755 "$root/usr/bin/workspace_client.py"
+    chmod 755 "$root/usr/bin/workspace_client.py" "$root/usr/bin/workspace_session.py"
     ln -s workspace_client.py "$root/usr/bin/nerfs-client"
-    for library in workspace scope audit; do
+    ln -s workspace_session.py "$root/usr/bin/nerfs-session"
+    for library in workspace scope nodes audit origin; do
         install -m755 "$binaries/../libexec/nerfs/libnerfs-$library.so" "$root/usr/bin/libnerfs-$library.so"
     done
     ln -s workspace_broker.py "$root/usr/bin/nerfs-broker"
     chmod 755 "$root/usr/bin/workspace_broker.py"
-    install -m644 fuse/smoke_record_mount.py fuse/smoke_broker.py "$root/usr/bin/"
+    install -m644 fuse/smoke_record_mount.py fuse/smoke_broker.py fuse/smoke_nodes_mount.py fuse/smoke_origin_session.py "$root/usr/bin/"
     chmod 1777 "$root/tmp"
     stdlib=$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
     mkdir -p "$root$stdlib"
     tar -C "$stdlib" --exclude=site-packages --exclude=__pycache__ --exclude='config-*' -cf "$work/python.tar" .
     tar -C "$root$stdlib" -xf "$work/python.tar"
     python3 -m compileall -q -j 2 "$root$stdlib"
-    for extension in _sqlite3 _socket _json _struct select math _posixsubprocess fcntl _ctypes; do
+    for extension in _sqlite3 _socket _json _struct select math _posixsubprocess fcntl _ctypes _hashlib _sha1 _sha2 _blake2; do
         for library in "$stdlib"/lib-dynload/"$extension".*.so; do
             if [ -f "$library" ]; then
                 copy_runtime "$library" .extension

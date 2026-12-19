@@ -50,7 +50,10 @@ _audit_decision_code = _signature("nerfs_audit_decision_code", [CSTR], I64)
 _audit_reason_code = _signature("nerfs_audit_reason_code", [CSTR], I64)
 
 ALLOWED_FIELDS = frozenset(
-    {"timestamp_ns", "event", "decision", "request_id", "workspace_id", "operation", "reason"}
+    {
+        "timestamp_ns", "event", "decision", "request_id", "workspace_id",
+        "operation", "reason", "session_id", "launcher_id",
+    }
 )
 REQUIRED_FIELDS = frozenset({"timestamp_ns", "event", "decision"})
 FORBIDDEN_PARTS = (
@@ -150,7 +153,9 @@ def validate_record(record):
         raise ValueError("timestamp_ns must be a non-negative signed 64-bit integer")
     event_code(record["event"])
     decision_code(record["decision"])
-    for field in ("request_id", "workspace_id", "operation"):
+    for field in (
+        "request_id", "workspace_id", "operation", "session_id", "launcher_id"
+    ):
         _validate_text_field(record, field)
     if "reason" in record:
         reason_code(record["reason"])

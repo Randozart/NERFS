@@ -69,3 +69,23 @@ scans for string validation until the compiler defect is fixed.
 `fmt --check` failed to re-parse the formatted `briev/session.bv` output under
 the parser complexity limit. The workspace policy source remains
 hand-formatted with its license and intent comments intact.
+
+## 2026-12-20 00:18 CET
+
+[NERFS #3](https://github.com/Randozart/NERFS/issues/3) records the
+multi-node mount root being reported with mode `0500` under
+`default_permissions`. The first QEMU run after integration accepted the
+mount and reads, but a workspace-UID `O_CREAT` on a missing node failed with
+EACCES before the FUSE `create` callback could submit a broker proposal;
+unlink and rename would fail for the same reason. `fuse/nodes.c` now reports
+the flat writable root as mode `0700`. The host unit suite, staged smoke and
+disposable QEMU run cover the corrected create/write/rename/unlink flow.
+
+## 2026-12-20 00:22 CET
+
+[NERFS #4](https://github.com/Randozart/NERFS/issues/4) records the C
+node RPC rename packet adding both `target` and an unknown empty `contents`
+field. The strict `parse_node_proposal` parser correctly rejected the shape
+as `invalid`, so mounted rename failed with EINVAL before operator approval.
+`fuse/nodes_rpc.h` now makes the rename, truncate and content branches
+mutually exclusive.

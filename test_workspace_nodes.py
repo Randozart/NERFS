@@ -147,6 +147,97 @@ class NodeStorageTests(unittest.TestCase):
         for operation in ("bad-content", "bool-expected", "bad-rename-type"):
             self.assertIsNone(self.store.receipt(operation))
 
+    def test_canonical_key_is_public_and_side_effect_free(self):
+        """Expose the Briev request key without creating nodes or receipts."""
+        request = storage.NodeRequest("alpha", contents=b"content")
+        key = storage.canonical_key(storage.CREATE, "create-alpha", request)
+        self.assertIsInstance(key, bytes)
+        self.assertEqual(
+            key, storage.canonical_key(storage.CREATE, "create-alpha", request)
+        )
+        self.assertTrue(key.startswith(b"1|"))
+        self.assertIn(b"|616c706861||0|0|636f6e74656e74", key)
+        self.assertEqual(
+            key, storage.canonical_key(storage.CREATE, "create-alpha", request)
+        )
+        self.assertEqual(
+            storage.canonical_key(
+                storage.RENAME, "rename-alpha",
+                storage.NodeRequest("alpha", target="beta", expected=2),
+            ),
+            storage.canonical_key(
+                storage.RENAME, "rename-alpha",
+                storage.NodeRequest("alpha", target="beta", expected=2),
+            ),
+        )
+        self.assertIsNone(self.store.snapshot("alpha"))
+        self.assertIsNone(self.store.receipt("create-alpha"))
+        for kind in (True, "create"):
+            with self.subTest(kind=kind), self.assertRaises(TypeError):
+                storage.canonical_key(kind, "operation", request)
+        with self.assertRaises(ValueError):
+            storage.canonical_key(7, "operation", request)
+        with self.assertRaises(ValueError):
+            storage.canonical_key(storage.CREATE, "operation", storage.NodeRequest(""))
+        with self.assertRaises(TypeError):
+            storage.canonical_key(storage.CREATE, "operation", object())
+
+    def test_admission_checks_roll_back_before_and_after_mutation(self):
+        """Require both admission checks and roll back each denied write."""
+        self.store.create("seed", "alpha", b"base")
+        calls = []
+
+        def allow_once_then_close():
+            """Admit transaction entry, then withdraw before durability."""
+            calls.append(len(calls))
+            return len(calls) == 1
+
+        request = storage.NodeRequest("alpha", expected=1, contents=b"changed")
+        with self.assertRaises(PermissionError):
+            self.store.apply(
+                storage.REPLACE, "rollback-after", request,
+                admit=allow_once_then_close,
+            )
+        self.assertEqual(calls, [0, 1])
+        self.assertEqual(self.store.snapshot("alpha"), (1, b"base"))
+        self.assertIsNone(self.store.receipt("rollback-after"))
+        with self.assertRaises(PermissionError):
+            self.store.apply(
+                storage.REPLACE, "rollback-before", request, admit=lambda: False
+            )
+        self.assertEqual(self.store.snapshot("alpha"), (1, b"base"))
+        self.assertIsNone(self.store.receipt("rollback-before"))
+
+    def test_replays_and_generic_apply_recheck_admission(self):
+        """Recheck authority for exact replays and non-record node kinds."""
+        self.store.create("seed", "alpha", b"base")
+        self.store.apply(
+            storage.REPLACE, "replace-ok",
+            storage.NodeRequest("alpha", expected=1, contents=b"new"),
+            admit=lambda: True,
+        )
+        self.assertEqual(self.store.snapshot("alpha"), (2, b"new"))
+        with self.assertRaises(PermissionError):
+            self.store.apply(
+                storage.REPLACE, "replace-ok",
+                storage.NodeRequest("alpha", expected=1, contents=b"new"),
+                admit=lambda: False,
+            )
+        self.assertEqual(self.store.snapshot("alpha"), (2, b"new"))
+        self.assertEqual(self.store.receipt("replace-ok"), 2)
+        request = storage.NodeRequest("alpha", expected=2, length=1)
+        with self.assertRaises(PermissionError):
+            self.store.apply(storage.TRUNCATE, "truncate-denied", request,
+                             admit=lambda: False)
+        self.assertEqual(self.store.snapshot("alpha"), (2, b"new"))
+        self.assertIsNone(self.store.receipt("truncate-denied"))
+        self.assertEqual(
+            self.store.apply(storage.TRUNCATE, "truncate-ok", request,
+                             admit=lambda: True),
+            3,
+        )
+        self.assertEqual(self.store.snapshot("alpha"), (3, b"n"))
+
     def test_concurrent_writers_serialize(self):
         """Allow exactly one of two competing expected-generation updates."""
         self.store.create("seed", "node", b"base")

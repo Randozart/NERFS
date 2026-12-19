@@ -3,11 +3,11 @@ BRIEV_ROOT ?= ../briev-lang
 BRIEVC ?= $(BRIEV_ROOT)/target/release/brievc
 BUILD_DIR ?= /scratch/briev-builds/nerfs
 
-.PHONY: demo test briev workspace-lib scope-lib nodes-lib audit-lib
+.PHONY: demo test briev workspace-lib scope-lib nodes-lib audit-lib origin-lib
 demo:
 	python3 -B -m absinthe
-test: workspace-lib scope-lib nodes-lib audit-lib
-	NERFS_WORKSPACE_LIB="$(BUILD_DIR)/workspace.so" NERFS_SCOPE_LIB="$(BUILD_DIR)/scope.so" NERFS_NODES_LIB="$(BUILD_DIR)/nodes.so" NERFS_AUDIT_LIB="$(BUILD_DIR)/audit.so" python3 -B -m unittest -v
+test: workspace-lib scope-lib nodes-lib audit-lib origin-lib
+	NERFS_WORKSPACE_LIB="$(BUILD_DIR)/workspace.so" NERFS_SCOPE_LIB="$(BUILD_DIR)/scope.so" NERFS_NODES_LIB="$(BUILD_DIR)/nodes.so" NERFS_AUDIT_LIB="$(BUILD_DIR)/audit.so" NERFS_ORIGIN_LIB="$(BUILD_DIR)/origin.so" python3 -B -m unittest -v
 
 briev:
 	"$(BRIEVC)" build briev/session.bv --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies
@@ -28,13 +28,17 @@ audit-lib: briev
 	mkdir -p "$(BUILD_DIR)"
 	@out=$$("$(BRIEVC)" build briev/audit.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (3 own)'
 
+origin-lib: briev
+	mkdir -p "$(BUILD_DIR)"
+	@out=$$("$(BRIEVC)" build briev/origin.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (5 own)'
+
 PREFIX ?= /usr/local
 FUSE_CFLAGS = $(shell pkg-config --cflags fuse3)
 FUSE_LIBS = $(shell pkg-config --libs fuse3)
 POLICY = "$(BUILD_DIR)/policy.o"
 MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 $(FUSE_CFLAGS) -I"$(BUILD_DIR)"
 
-.PHONY: mirror workspace-mount check-mirror install smoke-install
+.PHONY: mirror workspace-mount nodes-mount check-mirror install smoke-install
 mirror: briev
 	pkg-config --exists fuse3
 	llvm-extract --func=step --func=tick_stage --func=remaining --func=fixture "$(BUILD_DIR)/session.ll" -o "$(BUILD_DIR)/policy.bc"
@@ -51,8 +55,14 @@ workspace-mount:
 	pkg-config --exists fuse3 json-c
 	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/workspace.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-workspace-mount"
 
-install: mirror workspace-mount workspace-lib scope-lib nodes-lib audit-lib
+nodes-mount:
+	mkdir -p "$(BUILD_DIR)"
+	pkg-config --exists fuse3 json-c
+	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/nodes.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-nodes-mount"
+
+install: mirror workspace-mount nodes-mount workspace-lib scope-lib nodes-lib audit-lib origin-lib
 	install -Dm755 "$(BUILD_DIR)/nerfs-workspace-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace-mount"
+	install -Dm755 "$(BUILD_DIR)/nerfs-nodes-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-nodes-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-mirror" "$(DESTDIR)$(PREFIX)/bin/nerfs-mirror"
 	install -Dm755 "$(BUILD_DIR)/session" "$(DESTDIR)$(PREFIX)/bin/nerfs-trace"
 	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/nerfs/LICENSE"
@@ -68,11 +78,17 @@ install: mirror workspace-mount workspace-lib scope-lib nodes-lib audit-lib
 	install -Dm644 workspace_policy.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_policy.py"
 	install -Dm644 workspace_scope.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_scope.py"
 	install -Dm644 workspace_nodes.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_nodes.py"
+	install -Dm644 workspace_nodes_rpc.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_nodes_rpc.py"
 	install -Dm644 workspace_audit.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_audit.py"
+	install -Dm644 workspace_origin.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_origin.py"
+	install -Dm644 workspace_isolation.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_isolation.py"
+	install -Dm755 workspace_session.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_session.py"
 	install -Dm755 "$(BUILD_DIR)/workspace.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-workspace.so"
 	install -Dm755 "$(BUILD_DIR)/scope.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-scope.so"
 	install -Dm755 "$(BUILD_DIR)/nodes.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-nodes.so"
 	install -Dm755 "$(BUILD_DIR)/audit.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-audit.so"
+	install -Dm755 "$(BUILD_DIR)/origin.so" "$(DESTDIR)$(PREFIX)/libexec/nerfs/libnerfs-origin.so"
+	ln -sfnT ../libexec/nerfs/workspace_session.py "$(DESTDIR)$(PREFIX)/bin/nerfs-session"
 	ln -sfnT ../libexec/nerfs/workspace_broker.py "$(DESTDIR)$(PREFIX)/bin/nerfs-broker"
 	install -Dm755 workspace_client.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_client.py"
 	ln -sfnT ../libexec/nerfs/workspace_client.py "$(DESTDIR)$(PREFIX)/bin/nerfs-client"

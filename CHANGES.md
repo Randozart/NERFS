@@ -169,3 +169,35 @@ proofs, staged install smoke, real 60-second broker expiry, and the isolated
 QEMU scoped-broker/audit/repeated-interrupt run (`NERFS_VM_PASSED`). The
 multi-node store is currently a library/console milestone; broker/FUSE routing
 to multiple nodes remains follow-up work.
+
+## 2026-12-20 00:23 CET
+
+Integrated the multi-node signed-isolation increment. Three parallel
+subagents produced disjoint policy/adapters: [briev/origin.bv](briev/origin.bv),
+[workspace_origin.py](workspace_origin.py) and real-OpenSSL Ed25519 tests;
+[workspace_nodes_rpc.py](workspace_nodes_rpc.py), [fuse/nodes_rpc.h](fuse/nodes_rpc.h),
+[fuse/nodes.c](fuse/nodes.c) and a mounted node smoke; and
+[workspace_isolation.py](workspace_isolation.py), [workspace_session.py](workspace_session.py)
+with scrubbed-environment, distinct-UID, rlimit, bubblewrap and Landlock
+tests. The primary agent wired node RPC/commit routing into
+[workspace_broker.py](workspace_broker.py), added signed broker startup
+(`--origin-grant`, `--origin-public-key`, `--session-nonce`) with exact
+scope/deadline derivation, and added origin/session fields to the audit
+schema. Briev now builds six modules (29 project-owned proofs total);
+`nerfs-nodes-mount` and `nerfs-session` are installed alongside the existing
+record path and `nerfs-nodes` console.
+
+The VM smoke now covers multi-node mount create/write/fsync approval, dirty
+close, denial, stale generation, rename, unlink, direct RPC append/truncate/
+delete, remount persistence, and signed `nerfs-session` distinct-UID
+execution with audit metadata and replay rejection. A real VM defect was
+filed as [NERFS #3](https://github.com/Randozart/NERFS/issues/3): the node
+mount root was reported as mode 0500 under `default_permissions`, preventing
+create/unlink/rename callbacks from being reached. It is fixed by mode 0700
+for the writable flat namespace. [NERFS #4](https://github.com/Randozart/NERFS/issues/4)
+records the C node RPC rename packet also appending an unknown empty
+contents field; the strict parser rejected it as invalid. The proposal kind
+branches are now mutually exclusive. Documentation now states plainly that
+software keys, optional namespaces/Landlock and the lab session are not
+hardware identity, a WSL/Wine boundary, a trusted display or an independent
+recovery path.

@@ -35,3 +35,13 @@ repeated-interrupt broker shutdown path.
 The writable test also stops the broker with a proposal pending. It
 requires the writer to receive EIO and checks after restart that the prior
 record remains readable and the interrupted operation has no receipt.
+
+The staged guest also checks the multi-node broker namespace and
+`nerfs-nodes-mount` (create, write/fsync approval, denial, dirty close, stale
+generation, rename, unlink, direct RPC append/truncate/delete and durable
+remount), then runs `nerfs-session` with a configured Ed25519 keypair under
+`setpriv`: the child sees UID 1, a scrubbed environment and rlimits, the
+broker verifies the signed origin grant, audit records carry session and
+launcher IDs, and a replayed grant with the wrong nonce or UID is rejected
+without binding sockets. The guest does not claim hardware identity or a
+production WSL/Wine boundary.
