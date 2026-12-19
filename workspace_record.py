@@ -53,7 +53,7 @@ def committed_generation(path, operation):
 def validate_request(operation, expected, contents):
     """Translate host value types, then let Briev validate the record request."""
     if not isinstance(operation, str):
-        raise ValueError("invalid operation ID")
+        raise TypeError("invalid operation ID")
     if not isinstance(contents, bytes):
         raise TypeError("record contents must be bytes")
     if type(expected) is not int:

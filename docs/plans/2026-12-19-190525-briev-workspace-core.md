@@ -47,3 +47,5 @@ briev/workspace.bv, build and install targets, workspace_broker.py, workspace_re
 - 2026-12-19T20:00:00+01:00 — Implemented Briev-owned broker lifecycle and record policy with thin Python/SQLite/socket adapters. Direct policy tests, 44-test suite, staged install smoke, real 60-second broker expiry and isolated QEMU writable mount passed. Filed Briev #324 and #325. Final release-mode validation and source-bound evidence follow before commit/push.
 
 - 2026-12-19T20:01:27+01:00 — The verified-development managed Ruff run flagged two host type checks (ValueError to TypeError) and one import ordering issue after the first commit. Fixed them while preserving the wire-level invalid response mapping; reran make test before the final evidence run.
+
+- 2026-12-19T20:02:39+01:00 — The second managed Ruff pass identified the two operation-ID type checks specifically (lines 119/56), not the expected-generation checks. Changed both invalid-type raises to TypeError; JSON dispatch still maps TypeError to invalid. Reran make test and the exact evidence Ruff command before commit.

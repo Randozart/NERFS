@@ -116,7 +116,7 @@ class Broker:
             raise PermissionError("connection is not attached")
         operation = msg["operation"]
         if not isinstance(operation, str):
-            raise ValueError("expected operation ID")
+            raise TypeError("expected operation ID")
         expected = msg["expected"]
         if type(expected) is not int:
             raise TypeError("expected integer generation")
