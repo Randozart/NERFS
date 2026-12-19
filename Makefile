@@ -12,3 +12,25 @@ BUILD_DIR ?= /scratch/briev-builds/nerfs
 .PHONY: briev
 briev:
 	"$(BRIEVC)" build briev/session.bv --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies
+
+PREFIX ?= /usr/local
+FUSE_CFLAGS = $(shell pkg-config --cflags fuse3)
+FUSE_LIBS = $(shell pkg-config --libs fuse3)
+MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 $(FUSE_CFLAGS) -I"$(BUILD_DIR)"
+
+.PHONY: mirror check-mirror install
+mirror: briev
+	pkg-config --exists fuse3
+	python3 -B fuse/fixtures.py "$(BUILD_DIR)/session" "$(BUILD_DIR)/fixtures.h"
+	$(MIRROR_CC) fuse/nerfs.c $(LDFLAGS) $(FUSE_LIBS) -o "$(BUILD_DIR)/nerfs-mirror"
+
+check-mirror: mirror
+	$(MIRROR_CC) -UNDEBUG fuse/test_callbacks.c $(LDFLAGS) $(FUSE_LIBS) -o "$(BUILD_DIR)/check-mirror"
+	"$(BUILD_DIR)/check-mirror"
+
+install: mirror
+	install -Dm755 "$(BUILD_DIR)/nerfs-mirror" "$(DESTDIR)$(PREFIX)/bin/nerfs-mirror"
+	install -Dm755 "$(BUILD_DIR)/session" "$(DESTDIR)$(PREFIX)/bin/nerfs-trace"
+	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/nerfs/LICENSE"
+	install -Dm644 fuse/README.md "$(DESTDIR)$(PREFIX)/share/doc/nerfs/README.md"
+	install -Dm644 briev/README.md "$(DESTDIR)$(PREFIX)/share/doc/nerfs/trace.md"

@@ -19,7 +19,7 @@ WALK = ("north", "north", "east", "open", "pass")
 def setUpModule():
     """Require a build from this checkout before invoking the trace."""
     build = subprocess.run(
-        ["make", "briev"], capture_output=True, text=True, timeout=90, check=False
+        ["make", "check-mirror"], capture_output=True, text=True, timeout=180, check=False
     )
     report = build.stdout + build.stderr
     if (

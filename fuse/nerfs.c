@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Read-only Linux view of the public, synthetic Briev mirror.
+#define FUSE_USE_VERSION 31
+#include <fuse.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include "fixtures.h"
+
+// Resolve only the two literal regular files in this immutable image.
+static const char *content(const char *path) {
+    if (!strcmp(path, "/ledger")) return ledger;
+    if (!strcmp(path, "/still/recipe")) return recipe;
+    return NULL;
+}
+
+// Supply consistent ownership, modes and sizes without touching host files.
+static int attributes(const char *path, struct stat *st, struct fuse_file_info *fi) {
+    (void)fi;
+    memset(st, 0, sizeof(*st));
+    st->st_uid = getuid();
+    st->st_gid = getgid();
+    st->st_nlink = 1;
+    if (!strcmp(path, "/") || !strcmp(path, "/still")) {
+        st->st_mode = S_IFDIR | 0555;
+        st->st_nlink = !strcmp(path, "/") ? 3 : 2;
+    } else if (!strcmp(path, "/still/still")) {
+        st->st_mode = S_IFLNK | 0777;
+        st->st_size = 2;
+    } else {
+        const char *data = content(path);
+        if (!data) return -ENOENT;
+        st->st_mode = S_IFREG | 0444;
+        st->st_size = (off_t)strlen(data);
+    }
+    return 0;
+}
+
+// A relative link makes a second trip through still return to the root.
+static int follow(const char *path, char *buf, size_t size) {
+    if (strcmp(path, "/still/still")) return -EINVAL;
+    if (!size) return -EINVAL;
+    snprintf(buf, size, "..");
+    return 0;
+}
+
+// Return resumable directory offsets if a caller's buffer fills.
+static int entries(const char *path, void *buf, fuse_fill_dir_t fill, off_t off,
+                   struct fuse_file_info *fi, enum fuse_readdir_flags flags) {
+    (void)fi;
+    (void)flags;
+    if (off < 0) return -EINVAL;
+    if (strcmp(path, "/") && strcmp(path, "/still")) return -ENOENT;
+    const char *names[] = {".", "..", !strcmp(path, "/") ? "ledger" : "recipe", "still"};
+    for (off_t i = off; i < 4; ++i) {
+        if (fill(buf, names[i], NULL, i + 1, 0)) break;
+    }
+    return 0;
+}
+
+// Reject modification requests even when called independently of the mount.
+static int open_file(const char *path, struct fuse_file_info *fi) {
+    if (!content(path)) return -ENOENT;
+    if ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_APPEND | O_TRUNC | O_CREAT)))
+        return -EROFS;
+    return 0;
+}
+
+// Copy only available bytes, including correct short reads at EOF.
+static int read_file(const char *path, char *buf, size_t size, off_t off,
+                     struct fuse_file_info *fi) {
+    (void)fi;
+    const char *data = content(path);
+    if (!data) return -ENOENT;
+    if (off < 0) return -EINVAL;
+    size_t length = strlen(data);
+    if ((size_t)off >= length) return 0;
+    size_t available = length - (size_t)off;
+    if (size > available) size = available;
+    memcpy(buf, data + off, size);
+    return (int)size;
+}
+
+#ifndef NERFS_CALLBACK_TEST
+// Pin a foreground, owner-only, read-only view with no pass-through options.
+int main(int argc, char **argv) {
+    if (argc != 2 || !argv[1][0] || argv[1][0] == '-') {
+        fprintf(stderr, "Usage: nerfs-mirror MOUNTPOINT\n");
+        return 2;
+    }
+    const struct fuse_operations ops = {
+        .getattr = attributes, .readdir = entries, .readlink = follow,
+        .open = open_file, .read = read_file
+    };
+    char *args[] = {argv[0], "-f", "-o", "ro,nosuid,nodev,noexec,default_permissions",
+                    argv[1], NULL};
+    return fuse_main(5, args, &ops, NULL);
+}
+#endif
