@@ -137,9 +137,8 @@ class AuditLogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required audit fields"):
             self.log.append({"timestamp_ns": 1, "event": "grant"})
         for value in (-1, True, "1", 1.5, 2**63):
-            with self.subTest(timestamp=value):
-                with self.assertRaises(ValueError):
-                    self.log.append(sample(timestamp_ns=value))
+            with self.subTest(timestamp=value), self.assertRaises(ValueError):
+                self.log.append(sample(timestamp_ns=value))
         for field in ("request_id", "workspace_id", "operation"):
             with self.subTest(field=field):
                 with self.assertRaises(ValueError):

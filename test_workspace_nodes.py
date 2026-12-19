@@ -123,9 +123,8 @@ class NodeStorageTests(unittest.TestCase):
                     storage.validate_name(name)
         self.assertEqual(storage.validate_operation("é" * 128), "é" * 128)
         for operation in ("", "a" * 129):
-            with self.subTest(operation=operation):
-                with self.assertRaises(ValueError):
-                    storage.validate_operation(operation)
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                storage.validate_operation(operation)
         self.store.create("seed", "a", b"x")
         with self.assertRaises(TypeError):
             self.store.create("bad-content", "b", "not-bytes")

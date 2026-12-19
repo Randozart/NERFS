@@ -21,7 +21,7 @@ def _library_path():
         candidates.append(Path(configured))
     here = Path(__file__).resolve().parent
     candidates.extend((here / "libnerfs-audit.so", here / "audit.so"))
-    build_dir = os.environ.get("BUILD_DIR", "/scratch/briev-builds/nerfs-audit")
+    build_dir = os.environ.get("BUILD_DIR", "/scratch/briev-builds/nerfs")
     candidates.append(Path(build_dir) / "audit.so")
     candidates.append(Path("/scratch/briev-builds/nerfs/audit.so"))
     for candidate in candidates:

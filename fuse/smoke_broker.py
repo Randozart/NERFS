@@ -3,9 +3,9 @@
 
 import json
 import select
-import stat
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -235,26 +235,25 @@ def verify_scoped_scope(path, binary):
         "--scope-ttl", "60",
         "--audit-log", str(audit_path),
     )
-    with broker(path, binary, extra_args=scoped_args) as operator:
-        with peer(path) as client:
-            generation = request(client, "snapshot")["generation"]
-            require(request(client, "propose", operation="wrong:op",
-                            expected=generation, contents=b"synthetic".hex()),
-                    {"error": "denied"})
-            first = propose(client, "rec:one", generation)
-            approve(operator, first)
-            require(request(client, "commit", request=first),
-                    {"generation": generation + 1})
-            second = propose(client, "rec:two", generation + 1)
-            approve(operator, second)
-            require(request(client, "commit", request=second),
-                    {"generation": generation + 2})
-            require(request(client, "propose", operation="rec:three",
-                            expected=generation + 2, contents=b"synthetic".hex()),
-                    {"error": "denied"})
-            inspected = exchange(operator, {"command": "inspect"})
-            require(inspected["workspace"], "ws-smoke")
-            require(inspected["scope_remaining"], 0)
+    with broker(path, binary, extra_args=scoped_args) as operator, peer(path) as client:
+        generation = request(client, "snapshot")["generation"]
+        require(request(client, "propose", operation="wrong:op",
+                        expected=generation, contents=b"synthetic".hex()),
+                {"error": "denied"})
+        first = propose(client, "rec:one", generation)
+        approve(operator, first)
+        require(request(client, "commit", request=first),
+                {"generation": generation + 1})
+        second = propose(client, "rec:two", generation + 1)
+        approve(operator, second)
+        require(request(client, "commit", request=second),
+                {"generation": generation + 2})
+        require(request(client, "propose", operation="rec:three",
+                        expected=generation + 2, contents=b"synthetic".hex()),
+                {"error": "denied"})
+        inspected = exchange(operator, {"command": "inspect"})
+        require(inspected["workspace"], "ws-smoke")
+        require(inspected["scope_remaining"], 0)
     if stat.S_IMODE(audit_path.stat().st_mode) != 0o600:
         raise RuntimeError("audit log is not owner-only mode 0600")
     records = [json.loads(line) for line in audit_path.read_text().splitlines()]
