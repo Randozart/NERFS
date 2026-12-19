@@ -2,45 +2,46 @@
 // Trace stage numbers are test observations, never authorization decisions.
 import "std/cli.bv";
 
-// Enter through WSL, find the glade and reveal the fairy in order.
-defn enter(s: Int, action: String)
-    [s >= 0 && s <= 2][term == s || term == s + 1] -> Int {
-    when s == 0 && action == "wsl" { term 1; };
-    when s == 1 && action == "glade" { term 2; };
-    when s == 2 && action == "absh" { term 3; };
-    term s;
+// Decode the public trace alphabet. Zero denotes an unrecognized event.
+defn decode(token: String) [true][term >= 0 && term <= 12] -> Int {
+    when token == "wsl" { term 1; };
+    when token == "glade" { term 2; };
+    when token == "absh" { term 3; };
+    when token == "greet" { term 4; };
+    when token == "take" { term 5; };
+    when token == "mash" { term 6; };
+    when token == "north" { term 7; };
+    when token == "east" { term 8; };
+    when token == "open" { term 9; };
+    when token == "pass" { term 10; };
+    when token == "leave" { term 11; };
+    when token == "cancel" { term 12; };
+    term 0;
 };
 
-// Only passage from an opened door (10) can select the cellar (11).
-// Diversion (12) is sticky until passage into the reflection (13).
-defn ritual(s: Int, action: String)
-    [s >= 3 && s <= 10]
-    [term == s + 1 || term == 12 || term == 13] -> Int {
-    when action == "pass" {
-        when s == 10 { term 11; };
-        term 13;
-    };
-    when s == 3 && action == "greet" { term 4; };
-    when s == 4 && action == "take" { term 5; };
-    when s == 5 && action == "mash" { term 6; };
-    when (s == 6 || s == 7) && action == "north" { term s + 1; };
-    when s == 8 && action == "east" { term 9; };
-    when s == 9 && action == "open" { term 10; };
-    term 12;
-};
-
-// A pending key challenge consumes its answer before the adventure parser.
-defn step(s: Int, action: String)
-    [s >= 0 && s <= 13][term >= 0 && term <= 13 && (term != 11 || s == 10 || s == 11)] -> Int {
-    when action == "leave" { term 0; };
-    when s <= 2 { term enter(s, action); };
-    when s == 5 && action != "mash" {
-        when action == "cancel" { term 2; };
+// Stages 0..6 expect the next numbered event. Both 6 and 7 need north.
+// 8..10 expect east, open and pass. Only 10 can enter the cellar.
+// A wrong ritual diverts to 12, whose only destination is mirror 13.
+defn step(s: Int, action: Int)
+    [s >= 0 && s <= 13]
+    [term >= 0 && term <= 13
+     && (term != 11 || s == 11 || (s == 10 && action == 10))
+     && (action != 11 || term == 0)
+     && (s != 12 || term == 12 || term == 13 || term == 0)
+     && (term <= s || term == 12 || term == 13 || (term == s + 1 && ((s <= 6 && action == s + 1) || (s >= 7 && s <= 10 && action == s))))
+     && (s != 0 || term == 0 || (action == 1 && term == 1))] -> Int {
+    when action == 11 { term 0; };
+    when s <= 6 && action == s + 1 { term s + 1; };
+    when s <= 2 { term s; };
+    // A pending key prompt consumes its answer before the adventure parser.
+    when s == 5 {
+        when action == 12 { term 2; };
         term 0;
     };
-    when s <= 10 { term ritual(s, action); };
-    when s == 12 && action == "pass" { term 13; };
-    term s;
+    when s >= 7 && s <= 10 && action == s { term s + 1; };
+    when s == 11 || s == 13 { term s; };
+    when action == 10 { term 13; };
+    term 12;
 };
 
 let stage: Int = 0;
@@ -48,7 +49,7 @@ let cursor: Int = 1;
 
 // Consume exactly one argument per firing and expose the resulting stage.
 node trace [cursor < arg_count()][stage >= 0 && stage <= 13] {
-    stage = step(stage, arg(cursor));
+    stage = step(stage, decode(arg(cursor)));
     println!(stage);
     cursor = cursor + 1;
     term;
