@@ -23,8 +23,8 @@ def setUpModule():
     report = build.stdout + build.stderr
     if (
         build.returncode
-        or not re.search(r"proven \(4 own\)", report)
-        or re.search(r": (step|tick_stage|remaining|navigate):", report)
+        or not re.search(r"proven \(5 own\)", report)
+        or re.search(r": (step|tick_stage|remaining|navigate|fixture):", report)
     ):
         raise AssertionError(report)
 

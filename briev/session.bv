@@ -2,9 +2,10 @@
 // Normalized events for the default knight and both synthetic gates.
 // Trace stage numbers are test observations, never authorization decisions.
 import "std/cli.bv";
+import "std/string.bv";
 
 // Decode the public trace alphabet. Zero denotes an unrecognized event.
-defn decode(token: String) [true][term >= 0 && term <= 20] -> Int {
+defn decode(token: String) [true][term >= 0 && term <= 28] -> Int {
     when token == "wsl" { term 1; };
     when token == "glade" { term 2; };
     when token == "absh" { term 3; };
@@ -25,6 +26,14 @@ defn decode(token: String) [true][term >= 0 && term <= 20] -> Int {
     when token == "still" { term 18; };
     when token == ".." { term 19; };
     when token == "/mnt/c" { term 20; };
+    when token == "ls" { term 21; };
+    when token == "ls -a" { term 22; };
+    when token == "cat welcome.txt" { term 23; };
+    when token == "cat notes" { term 24; };
+    when token == "cat .fairy" { term 25; };
+    when token == "cat ledger" { term 26; };
+    when token == "cat recipe" { term 27; };
+    when starts_with(token, "cat ") { term 28; };
     term 0;
 };
 
@@ -129,12 +138,60 @@ defn navigate(s: Int, location: Int, action: Int)
     term s;
 };
 
+// A leased listing and its one readable file share a fixture ID.
+// Select on the full graph/room pair, even when the displayed text matches.
+defn fixture(s: Int, location: Int, seconds: Int, request: Int)
+    [true]
+    [(term == 0 || term == 1111 || term == 1116 || term == 1313 || term == 1317)
+     && ((term == 1111) == (s == 11 && location == 11 && seconds >= 1 && seconds <= 60
+         && (request == 21 || request == 22 || request == 26)))
+     && ((term == 1116) == (s == 11 && location == 16 && seconds >= 1 && seconds <= 60
+         && (request == 21 || request == 22 || request == 27)))
+     && ((term == 1313) == (s == 13 && location == 13 && seconds >= 1 && seconds <= 60
+         && (request == 21 || request == 22 || request == 26)))
+     && ((term == 1317) == (s == 13 && location == 17 && seconds >= 1 && seconds <= 60
+         && (request == 21 || request == 22 || request == 27)))] -> Int {
+    when seconds < 1 || seconds > 60 { term 0; };
+    when request == 21 || request == 22 || request == 26 {
+        when s == 11 && location == 11 { term 1111; };
+        when s == 13 && location == 13 { term 1313; };
+    };
+    when request == 21 || request == 22 || request == 27 {
+        when s == 11 && location == 16 { term 1116; };
+        when s == 13 && location == 17 { term 1317; };
+    };
+    term 0;
+};
+
+// Render only synthetic literals. No input string is ever a host path.
+defn inspect_room(s: Int, resource: Int, request: Int) -> String {
+    when request == 21 || request == 22 {
+        when resource == 1111 || resource == 1313 { term "ledger  still"; };
+        when resource == 1116 || resource == 1317 { term "recipe  still  .."; };
+        when s == 0 { term "welcome.txt"; };
+        when s == 1 { term "notes  /mnt/c  glade"; };
+        when s >= 2 && s <= 12 && s != 11 {
+            when s != 2 && request == 22 { term ".fairy  .."; };
+            term "..";
+        };
+        term "No such file.";
+    };
+    when resource == 1111 || resource == 1313 { term "Batch 42. Wormwood accounted for."; };
+    when resource == 1116 || resource == 1317 { term "Anise, fennel, and an improbable amount of geometry."; };
+    when s == 0 && request == 23 { term "Windows facade. Try wsl."; };
+    when s == 1 && request == 24 { term "Drink in the glade."; };
+    when s >= 3 && s <= 12 && s != 11 && request == 25 {
+        term "A tiny voice demands a proper greeting. Try greet fairy.";
+    };
+    term "No such file.";
+};
+
 let position: Int = 0;
 let stage: Int = 0;
 let seconds_left: Int = 0;
 let cursor: Int = 1;
 
-// Consume one command or simulated second, then publish the trace position.
+// Consume one command or simulated second, then print the read result or position.
 node trace [cursor < arg_count()]
     [stage >= 0 && stage <= 15 && seconds_left >= 0 && seconds_left <= 60
      && ((stage == 11 || stage == 13) == (seconds_left > 0))
@@ -144,10 +201,16 @@ node trace [cursor < arg_count()]
     when action == 16 {
         stage = tick_stage(stage, seconds_left);
     };
-    when action != 16 { stage = step(stage, action); };
+    // A pending prompt consumes every answer, even a read request.
+    let reading: Bool = action >= 21 && prior != 5 && prior != 14 && prior != 15;
+    when action != 16 && !reading { stage = step(stage, action); };
     seconds_left = remaining(prior, stage, seconds_left, action);
     position = navigate(stage, position, action);
-    println!(position);
+    when reading {
+        let resource: Int = fixture(stage, position, seconds_left, action);
+        println!(inspect_room(stage, resource, action));
+    };
+    when !reading { println!(position); };
     cursor = cursor + 1;
     term;
 };
