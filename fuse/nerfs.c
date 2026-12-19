@@ -88,7 +88,11 @@ static int read_file(const char *path, char *buf, size_t size, off_t off,
     size_t available = length - (size_t)off;
     if (size > available) size = available;
     memcpy(buf, data + off, size);
-    return check_lease() ? -EACCES : (int)size;
+    if (check_lease()) {
+        memset(buf, 0, size);
+        return -EACCES;
+    }
+    return (int)size;
 }
 
 #ifndef NERFS_CALLBACK_TEST

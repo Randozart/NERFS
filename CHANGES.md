@@ -60,3 +60,10 @@ NERFS stands for Non-Euclidean Reactive File System. Added four configurable Bri
 ## 2026-12-19 16:32 CET
 
 Published the GPLv2-only baseline at 3ff856d. Added a local [live mirror](fuse/README.md#live-mirror) with the Briev policy linked into FUSE. DeepSeek Flash suggested direct I/O and stale descriptor checks. Verified with make test, sanitizer checks and three staged smoke tests covering static access, withdrawal and expiry.
+
+## 2026-12-19 16:42 CET
+
+Adopted Briev literal matches and first-match tables outside the seven
+verified numeric definitions. Added private and shared mapping probes,
+including a resident reader, to the staged Linux smoke tests. Interrupted
+read callbacks now clear the copied range on denial.

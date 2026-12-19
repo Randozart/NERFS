@@ -35,10 +35,20 @@ direct I/O to bypass the file page cache. Entry and attribute timeouts
 are zero. New file reads and directory listings after closure return
 EACCES. Root attributes remain available for unmounting.
 
-The tests cover raw file descriptors, including a duplicate, and fresh
-opens. They do not prove revocation of memory mappings, buffers already
-copied into a client, or the absence of a race between the final check
-and delivery by the kernel. A separate nerfs-trace process has its own
+The smoke tests compare held and duplicate descriptors, fresh opens and
+one-byte read-only mappings. On Linux 7.3.5-2-cachyos with libfuse3 3.18.3,
+both mapping types worked on the static mount. Live shared mappings were
+refused. After either expiry or withdrawal, fresh private faults raised
+SIGBUS on both existing and new mappings. An isolated reader could still
+read its previously faulted private page. Treat the whole page as disclosed
+on first access. Both fixtures fit in a page each.
+
+When a read loses authorization during the copy, the callback clears its
+copied range and returns EACCES. The final check cannot prevent delivery
+of a reply already authorized or erase bytes in a client. Do not rely on
+this mount to revoke data already seen by a process.
+
+A separate nerfs-trace process has its own
 state and cannot control a mount.
 
 ## Build and stage

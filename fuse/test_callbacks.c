@@ -1,8 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define NERFS_CALLBACK_TEST
+#include <string.h>
+static void *copy_then_interrupt(void *dst, const void *src, size_t count);
+#define memcpy copy_then_interrupt
 #include "nerfs.c"
+#undef memcpy
 #include <assert.h>
 #include <stdint.h>
+
+enum interruption { NONE, EXPIRE, REVOKE_NOW };
+static enum interruption pending;
+
+// Inject loss after the actual copy, before the final authorization.
+static void *copy_then_interrupt(void *dst, const void *src, size_t count) {
+    memcpy(dst, src, count);
+    if (pending == EXPIRE) lease.start.tv_sec -= 60;
+    if (pending == REVOKE_NOW) withdraw(SIGUSR1);
+    pending = NONE;
+    return dst;
+}
+
+// Verify a denied reply clears only the copied range and closes the lease.
+static void check_interruption(enum interruption event) {
+    struct timespec now;
+    char buf[] = "xxxx";
+    assert(clock_gettime(CLOCK_BOOTTIME, &now) == 0);
+    assert(begin_mirror(now) == 0);
+    pending = event;
+    assert(read_file("/ledger", buf, 3, 0, NULL) == -EACCES);
+    assert(pending == NONE && lease.stage == 0 && lease.seconds == 0);
+    assert(!memcmp(buf, "\0\0\0x", 4));
+    assert(read_file("/ledger", buf, 1, 0, NULL) == -EACCES);
+}
 
 // Accept one entry to exercise directory resumption.
 static int capture(void *buf, const char *name, const struct stat *st, off_t next,
@@ -77,6 +106,9 @@ int main(void) {
     assert(read_file("/still/recipe", buf, sizeof(buf), sizeof(recipe)-2, NULL) == 1);
     assert(buf[0] == '\n');
     check_deadline();
+    check_interruption(EXPIRE);
     check_withdrawal();
+    withdrawn = 0; // Independent mount fixture.
+    check_interruption(REVOKE_NOW);
     return 0;
 }

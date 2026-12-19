@@ -8,7 +8,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
+
+import mappings
 
 
 def check_view(root):
@@ -55,10 +58,15 @@ def check_closure(root, process, mode):
     with (
         (root / "ledger").open("rb", buffering=0) as first,
         (root / "still/recipe").open("rb", buffering=0) as second,
+        ExitStack() as stack,
         os.fdopen(os.dup(first.fileno()), "rb", buffering=0) as duplicate,
     ):
         if first.read(1) != b"B" or second.read(1) != b"A":
             raise RuntimeError("initial read failed")
+        probes = mappings.prepare(stack, first, second)
+        if mode == "static":
+            mappings.inspect(stack, probes, first, second, False)
+            return
         if mode == "expire":
             time.sleep(60.1)
         else:
@@ -69,6 +77,7 @@ def check_closure(root, process, mode):
         denied(lambda: second.read(1))
         denied(lambda: (root / "ledger").read_bytes())
         denied(lambda: os.listdir(root))
+        mappings.inspect(stack, probes, first, second, True)
 
 
 def await_mount(root, process):
@@ -92,8 +101,7 @@ def main():
     try:
         await_mount(root, process)
         check_view(root)
-        if options:
-            check_closure(root, process, mode)
+        check_closure(root, process, mode)
     finally:
         if root.is_mount():
             subprocess.run(["fusermount3", "-u", str(root)], check=True, timeout=15)
