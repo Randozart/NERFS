@@ -36,12 +36,16 @@ class CompiledTrace(unittest.TestCase):
         Path(os.environ.get("BUILD_DIR", "/scratch/briev-builds/nerfs")) / "session"
     )
 
-    def trace(self, *actions):
-        """Run one isolated session and require one stage per event."""
+    def replies(self, *actions):
+        """Run one isolated session and require one output line per event."""
         output = subprocess.check_output([self.binary, *actions], text=True, timeout=5)
-        stages = [int(line) for line in output.splitlines()]
-        self.assertEqual(len(stages), len(actions))
-        return stages
+        lines = output.splitlines()
+        self.assertEqual(len(lines), len(actions))
+        return lines
+
+    def trace(self, *actions):
+        """Decode a position-only trace, rejecting stray text."""
+        return [int(line) for line in self.replies(*actions)]
 
 
 class SessionTrace(CompiledTrace):
@@ -238,6 +242,129 @@ class RoomTrace(CompiledTrace):
         for prompt in (START[:-1], IDENTITY, (*IDENTITY, "mash")):
             self.assertEqual(self.trace(*prompt, "..")[-1], 0)
         self.assertEqual(self.trace(*START, "still", "/mnt/c", *WALK)[-1], 11)
+
+
+class FixtureReads(CompiledTrace):
+    """Compare read output directly with the unchanged Python simulator."""
+
+    def test_public_views(self):
+        """Reveal the fairy only in the active glade and preserve ritual progress."""
+        session = Session()
+        commands = (
+            "ls",
+            "cat welcome.txt",
+            "wsl",
+            "ls -a",
+            "cat notes",
+            "cd glade",
+            "ls -a",
+            "cat .fairy",
+            "absh",
+            "ls",
+            "ls -a",
+            "cat .fairy",
+            "cat ledger",
+            "cat ../notes",
+        )
+        aliases = {
+            "wsl": ("wsl", "1"),
+            "cd glade": ("glade", "2"),
+            "absh": ("absh", "3"),
+        }
+        tokens = []
+        expected = []
+        for line in commands:
+            reply = session.step(line, 0)
+            token, result = aliases.get(line, (line, reply))
+            tokens.append(token)
+            expected.append(result)
+        self.assertEqual(
+            self.replies(*tokens, *START[3:], *WALK),
+            [*expected, *map(str, range(4, 12))],
+        )
+
+    def test_lease_reads(self):
+        """Check both gates and graphs, one second before and exactly at expiry."""
+        for gate, side in product((Gate.NONSENSE, Gate.IDENTITY), ("east", "west")):
+            with self.subTest(gate=gate, side=side):
+                self.compare_reads(gate, side)
+
+    def compare_reads(self, gate, side):
+        """Repeated reads and a directory change must never refresh the deadline."""
+        moves = ("north", "north", side)
+        session = reference(moves, gate)
+        prefix = START if gate == Gate.NONSENSE else (*IDENTITY, "mash", "ok")
+        visit = (*prefix, *moves, "open", "pass")
+        reads = ("ls", "ls -a", "cat ledger", "cat recipe", "cat .fairy", "cat missing")
+        root = [session.step(line, 0) for line in reads]
+        session.step("cd still", 59)
+        inner = [session.step(line, 59) for line in reads]
+        expired = [session.step(line, 60) for line in reads]
+        replies = self.replies(
+            *visit, *reads, *("tick",) * 59, "still", *reads, "tick", *reads
+        )
+        self.assertEqual(replies[len(visit) : len(visit) + len(reads)], root)
+        self.assertEqual(replies[-(2 * len(reads) + 1) :], [*inner, "0", *expired])
+
+    def test_revoke_and_switch(self):
+        """A prior recipe must disappear before entry into a different graph."""
+        commands = (
+            *START,
+            *WALK,
+            "still",
+            "cat recipe",
+            "revoke",
+            "cat recipe",
+            *START,
+            "pass",
+            "cat recipe",
+            "cat ledger",
+            "leave",
+            "cat ledger",
+        )
+        lines = self.replies(*commands)
+        self.assertIn("Anise", lines[len(START) + len(WALK) + 1])
+        self.assertEqual(
+            lines[len(START) + len(WALK) + 2 :][:2], ["0", "No such file."]
+        )
+        self.assertEqual(
+            lines[-5:],
+            [
+                "13",
+                "No such file.",
+                "Batch 42. Wormwood accounted for.",
+                "0",
+                "No such file.",
+            ],
+        )
+
+    def test_prompt_precedence(self):
+        """Reading during a pending prompt consumes an invalid answer."""
+        for prefix, command in product(
+            (START[:-1], IDENTITY, (*IDENTITY, "mash")), ("ls", "ls -a", "cat .fairy")
+        ):
+            self.assertEqual(
+                self.replies(*prefix, command, "cat ledger")[-2:],
+                ["0", "No such file."],
+            )
+
+    def test_literal_names(self):
+        """Reject alternate spellings and host paths without changing the room."""
+        invalid = (
+            "cat /etc/passwd",
+            "cat ../ledger",
+            "cat ./ledger",
+            "cat ledger; leave",
+            "cat ledger/",
+            "cat LEDGER",
+            "cat  ledger",
+            "cat ledger ",
+            "cat 🐎",
+        )
+        self.assertEqual(
+            self.replies(*START, *WALK, *invalid, "ls")[-len(invalid) - 1 :],
+            ["No such file."] * len(invalid) + ["ledger  still"],
+        )
 
 
 def reference(moves, gate, now=0):
