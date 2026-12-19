@@ -79,3 +79,8 @@ an O_PATH symlink, relative traversal and ordinary directory opens.
 Recheck non-root metadata before replying and clear interrupted results.
 The Linux smoke tests now cover stat, lstat and fstat through both cutoffs,
 including the root metadata exception used for cleanup.
+
+## 2026-12-19 17:25 CET
+
+Added `make smoke-install` to stage the package and run the static,
+withdrawal and expiry checks against the installed mirror.

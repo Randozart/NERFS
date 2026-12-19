@@ -19,7 +19,7 @@ FUSE_LIBS = $(shell pkg-config --libs fuse3)
 POLICY = "$(BUILD_DIR)/policy.o"
 MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 $(FUSE_CFLAGS) -I"$(BUILD_DIR)"
 
-.PHONY: mirror check-mirror install
+.PHONY: mirror check-mirror install smoke-install
 mirror: briev
 	pkg-config --exists fuse3
 	llvm-extract --func=step --func=tick_stage --func=remaining --func=fixture "$(BUILD_DIR)/session.ll" -o "$(BUILD_DIR)/policy.bc"
@@ -38,3 +38,13 @@ install: mirror
 	install -Dm644 fuse/README.md "$(DESTDIR)$(PREFIX)/share/doc/nerfs/README.md"
 	sed -E 's/\[([^]]+)\]\([^)]+\)/\1/g' briev/README.md > "$(BUILD_DIR)/trace.md"
 	install -Dm644 "$(BUILD_DIR)/trace.md" "$(DESTDIR)$(PREFIX)/share/doc/nerfs/trace.md"
+
+# Stage the normal install and exercise it using disposable mounts.
+smoke-install:
+	@set -eu; \
+	stage=$$(mktemp -d "$${TMPDIR:-/tmp}/nerfs-stage.XXXXXX"); \
+	trap 'rm -rf -- "$$stage"' EXIT; \
+	$(MAKE) install DESTDIR="$$stage"; \
+	for mode in static revoke expire; do \
+		python3 -B fuse/smoke.py "$$stage$(PREFIX)/bin/nerfs-mirror" "$$mode"; \
+	done

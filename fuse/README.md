@@ -12,14 +12,6 @@ the program can mount another copy or read the embedded fixtures.
 
 ## Live mirror
 
-Run the following from the checkout after staging. Each test creates and
-removes its own temporary mount. The expiry test takes just over one minute.
-
-```sh
-python3 -B fuse/smoke.py "$stage/usr/bin/nerfs-mirror" revoke
-python3 -B fuse/smoke.py "$stage/usr/bin/nerfs-mirror" expire
-```
-
 For manual use, pass `--live` before the empty mountpoint. The foreground
 daemon creates a new Briev mirror session at startup. The timer starts
 before mounting. Activity never renews it. Send SIGUSR1 to that live
@@ -73,7 +65,19 @@ headers, llvm-extract and Clang compatible with Briev IR, Python 3.10+ and a mat
 The build defaults to a sibling briev-lang checkout. Set BRIEV_ROOT and
 BRIEVC for other locations. BUILD_DIR must be writable and executable.
 
-From the NERFS checkout, stage an install without changing the host system.
+To check the installed binary in temporary mounts, run the following from
+the NERFS checkout.
+
+```sh
+make smoke-install
+```
+
+The target uses a private staging directory under TMPDIR or /tmp and removes
+it on exit. It runs the static, withdrawal and expiry checks with the staged
+binary. Each check creates and detaches its own temporary mount using
+/dev/fuse and fusermount3. Allow just over one minute for lease expiry.
+
+To keep a staged copy for inspection, supply your own DESTDIR.
 
 ```sh
 stage=$(mktemp -d)
@@ -81,9 +85,7 @@ make check-mirror install PREFIX=/usr DESTDIR="$stage"
 python3 -B fuse/smoke.py "$stage/usr/bin/nerfs-mirror"
 ```
 
-The optional smoke test needs a working /dev/fuse and fusermount3.
-It uses a temporary mountpoint and detaches the test mount. The callback
-tests in `make check-mirror` require no mount privileges.
+The callback tests in `make check-mirror` require no mount privileges.
 
 ## Install for one user
 
