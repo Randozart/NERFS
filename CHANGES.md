@@ -44,3 +44,7 @@ Added deterministic `take-id` and simulated verdicts to briev/session.bv. Extend
 ## 2026-12-19 15:45 CET
 
 Added deterministic lease expiry and revocation to [the Briev trace](briev/README.md). DeepSeek Flash suggested a bounded countdown and boundary tests. The integrated version clears time on revocation and compares both synthetic destinations against Python. The test harness checks three local numeric proofs. Run `make briev` and `make test`.
+
+## 2026-12-19 15:53 CET
+
+Applied GPL-2.0-only to the project and pinned the existing author identity locally. Added [Briev room navigation](briev/README.md) with separate lease and position state. DeepSeek Flash suggested graph separation and boundary cases. Added Python comparisons, expiry and fresh-entry tests in test_briev.py. Verified with `make briev` and `make test`.

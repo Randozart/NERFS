@@ -26,3 +26,7 @@ Reproduced two issues on the Briev checkout at f14bb8549 and verified that both 
 - [Briev #313](https://github.com/Randozart/briev-lang/issues/313) tracks the earlier mantissa warning. The reduced contract proves with decimal bounds and remains unproved with equivalent constant shifts.
 
 The trace still uses the normal standard library. The verifier checks the numeric session transition separately from the imported mantissa function. Neither report establishes a runtime arithmetic error.
+
+## 2026-12-19 15:53 CET
+
+[Briev #318](https://github.com/Randozart/briev-lang/issues/318) tracks a verifier skip when a parameter shadows a global. Two standalone builds produced the same runtime output but different proof counts. Naming the navigation parameter `location` and the global `position` restored verification.
