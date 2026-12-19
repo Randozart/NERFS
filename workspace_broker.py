@@ -17,7 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from workspace_record import (
-    GenerationConflict, committed_generation, initialize, replace, snapshot, validate_request,
+    GenerationConflict,
+    committed_generation,
+    initialize,
+    replace,
+    snapshot,
+    validate_request,
 )
 
 PACKET_LIMIT = 16384

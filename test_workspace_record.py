@@ -9,7 +9,13 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from workspace_record import GenerationConflict, committed_generation, initialize, replace, snapshot
+from workspace_record import (
+    GenerationConflict,
+    committed_generation,
+    initialize,
+    replace,
+    snapshot,
+)
 
 
 class RecordTests(unittest.TestCase):
