@@ -140,7 +140,8 @@ nerfs-client, nerfs-nodes and nerfs-workspace-mount, this guide in share/doc/ner
 the trace guide in share/doc/nerfs/trace.md and the GPLv2 license in
 share/licenses/nerfs/LICENSE. The libexec/nerfs directory also contains the
 compiled Briev policy libraries (`libnerfs-workspace.so`, `libnerfs-scope.so`,
-`libnerfs-nodes.so`, `libnerfs-audit.so`) and their Python adapters. The trace guide uses build-tree paths.
+`libnerfs-nodes.so`, `libnerfs-audit.so`, `libnerfs-origin.so`,
+`libnerfs-access.so`) and their Python adapters. The trace guide uses build-tree paths.
 Substitute the installed nerfs-trace executable for the session binary.
 No service, fstab entry, setuid program or startup mount is installed.
 
@@ -157,9 +158,12 @@ and truncate-only operations are available through the broker RPC rather
 than pathname APIs; `O_APPEND` is rejected by the mount. See
 [the write contract](../docs/architecture/writes.md#mounted-node-namespace).
 
-`nerfs-session` is the signed lab launcher:
+`nerfs-session` is the challenge-bound, isolated lab launcher. Enroll the
+launcher public key in an owner-only trust store, then pass it with the key
+paths:
 
 ```sh
+python3 -B -c 'import workspace_trust as t; t.enroll_public_key("trust.json", "launcher.pub")'
 nerfs-session --client-uid 100001 \
   --workspace ws-demo --allow-operation node: \
   --scope-prefix --scope-uses 4 --scope-ttl 60 \
@@ -167,21 +171,31 @@ nerfs-session --client-uid 100001 \
   --workspace-dir /path/to/client-work \
   --signing-key /path/to/launcher.pem \
   --public-key /path/to/launcher.pub \
+  --trust-store /path/to/trust.json \
   --sandbox setpriv -- /bin/sh
 ```
 
-It creates the operator-owned state tree, signs an Ed25519 origin grant,
-starts `nerfs-broker` with the signed bundle and launches the command under
-a distinct UID with `no_new_privs`, resource limits and a scrubbed
-environment. `--sandbox bwrap` adds namespace and read-only runtime
-confinement; `--network isolated` requires bwrap; `--landlock` is available
-in setpriv mode. Without `--signing-key` the keypair is explicitly
-ephemeral and is not production identity. Run it only where the launcher
-can drop privileges (root, CAP_SETUID or a user namespace).
+It creates the operator-owned state tree, waits for a broker-issued nonce,
+signs the challenge with the enrolled key, starts `nerfs-broker` and launches
+the command under a distinct UID with `no_new_privs`, resource limits and a
+scrubbed environment. The child inherits a sealed session-token memfd through
+`NERFS_SESSION_TOKEN_FD`; the broker requires a per-connection `bind` before
+other client commands. Seccomp is enabled by default (`--no-seccomp` is an
+explicit diagnostic switch). `--sandbox bwrap` adds namespace and read-only
+runtime confinement; `--network isolated` requires bwrap; `--landlock` now
+composes directly in setpriv mode and inside bubblewrap via inner setpriv.
+Without `--trust-store` the launcher uses the explicit ephemeral/direct lab
+fallback and is not production identity. Run it only where the launcher can
+drop privileges (root, CAP_SETUID or a user namespace).
 
-Installed paths now also include `libnerfs-origin.so`, `libnerfs-nodes.so`,
+Held FUSE handles recheck Briev read authorization before returning cached
+bytes: expiry or revocation returns `EACCES`, and a node renamed or unlinked
+after open returns `ENOENT`. Installed paths also include
+`libnerfs-origin.so`, `libnerfs-access.so`, `libnerfs-nodes.so`,
 `nerfs-nodes-mount`, `nerfs-session`, `nerfs-nodes` and the Python adapters
-`workspace_nodes_rpc.py`, `workspace_origin.py`, `workspace_isolation.py` and
-`workspace_session.py`. The QEMU smoke exercises the multi-node mount and
-signed session; `make smoke-install` checks the host stage, graph mounts,
-console and node console.
+`workspace_nodes_rpc.py`, `workspace_origin.py`, `workspace_trust.py`,
+`workspace_access.py`, `workspace_session_binding.py`,
+`workspace_seccomp.py`, `workspace_isolation.py` and `workspace_session.py`.
+The QEMU smoke exercises multi-node mounts and the challenge-bound session
+with seccomp and replay rejection; `make smoke-install` checks the host
+stage, graph mounts, console and node console.

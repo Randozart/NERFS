@@ -89,3 +89,16 @@ field. The strict `parse_node_proposal` parser correctly rejected the shape
 as `invalid`, so mounted rename failed with EINVAL before operator approval.
 `fuse/nodes_rpc.h` now makes the rename, truncate and content branches
 mutually exclusive.
+
+## 2026-12-20 09:20 CET
+
+No new confirmed NERFS functional defect was found in the read, session,
+trust-store or seccomp increment. The audit hash chain is deliberately
+unkeyed: it detects edits, reordering, insertion and middle deletion, but a
+whole-tail truncation is only detectable against an externally retained
+chain head. No external head-retention mechanism exists yet.
+
+During this work the sibling Briev verifier began reporting 11 own proofs
+for `briev/session.bv` instead of the previous 7. `test_briev.py` now
+requires at least the seven baseline proofs and still rejects unproved
+targeted functions, rather than pinning a verifier-version-specific total.

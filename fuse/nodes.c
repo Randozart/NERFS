@@ -105,6 +105,8 @@ static int attributes(const char *path, struct stat *st, struct fuse_file_info *
     st->st_nlink = 1;
     if (fi) {
         struct node_handle *handle = handle_of(fi);
+        int check = nodes_check_read(client_endpoint, handle->name);
+        if (check) return check;
         pthread_mutex_lock(&handle->lock);
         st->st_size = (off_t)handle->file.size;
         pthread_mutex_unlock(&handle->lock);
@@ -208,6 +210,8 @@ static int read_node(const char *path, char *out, size_t count, off_t offset,
     (void)path;
     if (offset < 0) return -EINVAL;
     struct node_handle *handle = handle_of(fi);
+    int check = nodes_check_read(client_endpoint, handle->name);
+    if (check) return check;
     pthread_mutex_lock(&handle->lock);
     size_t available = (uint64_t)offset < handle->file.size
         ? handle->file.size - (size_t)offset : 0;

@@ -45,6 +45,8 @@ static int attributes(const char *path, struct stat *st, struct fuse_file_info *
     st->st_mode = S_IFREG | 0600;
     st->st_nlink = 1;
     if (fi) {
+        int check = check_record_read();
+        if (check) return check;
         struct handle *handle = handle_of(fi);
         pthread_mutex_lock(&handle->lock);
         st->st_size = (off_t)handle->file.size;
@@ -97,6 +99,8 @@ static int read_record(const char *path, char *out, size_t count, off_t offset,
                        struct fuse_file_info *fi) {
     (void)path;
     if (offset < 0) return -EINVAL;
+    int check = check_record_read();
+    if (check) return check;
     struct handle *handle = handle_of(fi);
     pthread_mutex_lock(&handle->lock);
     size_t available = (uint64_t)offset < handle->file.size

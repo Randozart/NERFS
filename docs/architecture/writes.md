@@ -125,9 +125,13 @@ existing destination and only supports flags zero. `O_APPEND` and
 pathname-only `truncate(2)` are rejected; append and truncate are available
 through the broker RPC for explicit callers. A pre-existing handle keeps its
 original node name, so a concurrent rename or unlink fails closed at commit
-instead of following a moved node. The root directory is mode `0700` so
-`default_permissions` allows create, unlink and rename to reach the brokered
-callbacks; the read-only `/record` mount keeps its `0500` root.
+instead of following a moved node. Held record and node handles also recheck
+the live Briev read decision before returning cached size or bytes: expiry
+or revocation returns `EACCES`, and a node renamed or unlinked after open
+returns `ENOENT`. Each adapter connection binds the inherited session
+capability before issuing broker commands. The root directory is mode `0700`
+so `default_permissions` allows create, unlink and rename to reach the
+brokered callbacks; the read-only `/record` mount keeps its `0500` root.
 
 The broker serves both record and node commands from one process and permits
 only one pending request at a time. Every node commit uses the same Briev

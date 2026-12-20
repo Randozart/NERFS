@@ -2,12 +2,14 @@
 // Bounded Unix RPC for the fixed synthetic workspace record.
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <json-c/json.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
@@ -22,7 +24,10 @@ struct record {
     unsigned char bytes[RECORD_MAX];
 };
 
-// Connect with bounded socket I/O and close automatically on exec.
+static int exchange(int fd, struct json_object *request, struct json_object **reply);
+static int session_bind(int fd);
+
+// Connect with bounded socket I/O and bind an inherited session capability.
 static int broker_connect(void) {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     if (strlen(endpoint) >= sizeof(address.sun_path)) return -ENAMETOOLONG;
@@ -37,6 +42,11 @@ static int broker_connect(void) {
         close(fd);
         return -error;
     }
+    int bound = session_bind(fd);
+    if (bound) {
+        close(fd);
+        return bound;
+    }
     return fd;
 }
 
@@ -47,6 +57,8 @@ static int broker_error(struct json_object *reply) {
     const char *error = json_object_get_string(field);
     if (error && !strcmp(error, "denied")) return -EACCES;
     if (error && !strcmp(error, "conflict")) return -ESTALE;
+    if (error && !strcmp(error, "not_found")) return -ENOENT;
+    if (error && !strcmp(error, "invalid")) return -EINVAL;
     return -EIO;
 }
 
@@ -116,6 +128,68 @@ static struct json_object *command(const char *name) {
     struct json_object *message = json_object_new_object();
     json_object_object_add(message, "command", json_object_new_string(name));
     return message;
+}
+
+// Bind this connection using the token held behind an inherited fd.
+static int session_bind(int fd) {
+    const char *raw_fd = getenv("NERFS_SESSION_TOKEN_FD");
+    if (raw_fd == NULL) return 0;
+    if (!*raw_fd) return -EACCES;
+    if (raw_fd[0] == '0' && raw_fd[1] != '\0') return -EACCES;
+    long token_fd = 0;
+    for (const char *cursor = raw_fd; *cursor; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') return -EACCES;
+        token_fd = token_fd * 10 + (*cursor - '0');
+        if (token_fd > INT_MAX) return -EACCES;
+    }
+    struct stat info;
+    if (fstat((int)token_fd, &info) || !S_ISREG(info.st_mode) ||
+        info.st_size != 64) return -EACCES;
+    char token[65];
+    if (pread((int)token_fd, token, 64, 0) != 64) return -EACCES;
+    token[64] = 0;
+    for (size_t index = 0; index < 64; ++index) {
+        char ch = token[index];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            return -EACCES;
+    }
+    struct json_object *message = command("bind");
+    if (!message) return -ENOMEM;
+    json_object_object_add(message, "token", json_object_new_string(token));
+    struct json_object *reply = NULL;
+    int result = exchange(fd, message, &reply);
+    if (!result) {
+        struct json_object *bound = NULL;
+        if (!json_object_object_get_ex(reply, "bound", &bound) ||
+            !json_object_is_type(bound, json_type_boolean) ||
+            !json_object_get_boolean(bound)) result = -EIO;
+    }
+    if (reply) json_object_put(reply);
+    return result;
+}
+
+// Recheck live read authorization for a held snapshot or handle.
+static int check_record_read(void) {
+    int fd = broker_connect();
+    if (fd < 0) return fd;
+    struct json_object *message = command("read_check");
+    if (!message) {
+        close(fd);
+        return -ENOMEM;
+    }
+    json_object_object_add(message, "resource", json_object_new_string("record"));
+    json_object_object_add(message, "operation", json_object_new_string("snapshot"));
+    struct json_object *reply = NULL;
+    int result = exchange(fd, message, &reply);
+    if (!result) {
+        struct json_object *allowed = NULL;
+        if (!json_object_object_get_ex(reply, "allowed", &allowed) ||
+            !json_object_is_type(allowed, json_type_boolean) ||
+            !json_object_get_boolean(allowed)) result = -EIO;
+    }
+    if (reply) json_object_put(reply);
+    close(fd);
+    return result;
 }
 
 // Fetch one coherent copy of the committed record.

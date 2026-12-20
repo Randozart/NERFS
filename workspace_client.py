@@ -9,12 +9,27 @@ from pathlib import Path
 
 from workspace_broker import PACKET_LIMIT
 from workspace_record import MAX_RECORD_BYTES, validate_request
+from workspace_session_binding import read_token_fd, token_fd_from_environment
 
 
 def exchange(conn, fields):
     """Send and receive one request without changing the peer connection."""
     conn.send(json.dumps(fields).encode("ascii"))
     return json.loads(conn.recv(PACKET_LIMIT))
+
+
+def bind_connection(conn):
+    """Present the inherited session capability when the launcher provided one."""
+    descriptor = token_fd_from_environment()
+    if descriptor is None:
+        return
+    try:
+        token = read_token_fd(descriptor)
+    except ValueError as error:
+        raise ValueError("invalid session capability") from error
+    result = exchange(conn, {"command": "bind", "token": token})
+    if result.get("bound") is not True:
+        raise ValueError("session capability rejected")
 
 
 def commit(conn, number, operation):
@@ -38,6 +53,7 @@ def replace_record(args):
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as conn:
         conn.settimeout(10)
         conn.connect(str(args.directory / "client.sock"))
+        bind_connection(conn)
         result = exchange(conn, {"command": "propose", "operation": args.operation,
                                  "expected": args.expected, "contents": contents.hex()})
         if "request" not in result:

@@ -2,6 +2,8 @@
 """Exercise signed broker origin verification, scope derivation and audit."""
 
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,11 +13,14 @@ import workspace_audit as audit
 import workspace_origin as origin
 import workspace_policy as policy
 import workspace_scope as scope
+import workspace_trust as trust
 from workspace_broker import (
     Broker,
+    launch_broker,
     now_ns,
     origin_scope_from_args,
     resolve_scope,
+    wait_for_origin_grant,
 )
 
 
@@ -136,6 +141,100 @@ class BrokerOriginTests(unittest.TestCase):
             resolve_scope(self.args(scope_uses=2))
         with self.assertRaises(ValueError):
             origin_scope_from_args(self.args(session_nonce=None))
+
+    def challenge_args(self, **overrides):
+        """Build options for a broker-issued challenge handshake."""
+        store = self.root / "trust.json"
+        trust.enroll_public_key(store, self.public)
+        challenge_path = self.root / "challenge.json"
+        grant_path = self.root / "challenge-grant.json"
+        fields = {
+            "origin_grant": grant_path,
+            "origin_public_key": None,
+            "session_nonce": None,
+            "trust_store": store,
+            "session_id": "sess-challenge",
+            "challenge_path": challenge_path,
+            "client_uid": 100001,
+            "workspace": None,
+            "allow_operation": None,
+            "scope_prefix": False,
+            "scope_uses": 1,
+            "scope_ttl": 60,
+        }
+        fields.update(overrides)
+        return SimpleNamespace(**fields), store, challenge_path, grant_path
+
+    def test_challenge_mode_issues_nonce_consumes_file_and_derives_scope(self):
+        """Wait for the broker nonce, accept an enrolled grant and consume it."""
+        args, _store, challenge_path, grant_path = self.challenge_args()
+        finished = []
+
+        def sign_challenge():
+            """Sign exactly the challenge written by the broker."""
+            deadline = time.monotonic() + 5
+            while not challenge_path.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            challenge = trust.load_challenge(challenge_path)
+            issued = now_ns()
+            grant = origin.OriginGrant(
+                workspace="ws-challenge",
+                operation="read:",
+                prefix=True,
+                uses=3,
+                client_uid=challenge.client_uid,
+                session_id=challenge.session_id,
+                session_nonce=challenge.nonce,
+                issued_ns=issued,
+                deadline_ns=issued + 60_000_000_000,
+                launcher_id=self.launcher_id,
+            )
+            record = origin.sign_grant(grant, self.private, self.public)
+            origin.save_signed_grant(record, grant_path)
+            finished.append(challenge.nonce)
+
+        worker = threading.Thread(target=sign_challenge, daemon=True)
+        worker.start()
+        config, metadata = resolve_scope(args)
+        worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(config.workspace, "ws-challenge")
+        self.assertEqual(config.operation, "read:")
+        self.assertTrue(config.prefix)
+        self.assertEqual(config.uses, 3)
+        self.assertEqual(metadata["session_id"], "sess-challenge")
+        self.assertEqual(metadata["session_nonce"], finished[0])
+        self.assertEqual(metadata["launcher_id"], self.launcher_id)
+        self.assertFalse(challenge_path.exists())
+        self.assertTrue(grant_path.is_file())
+        with self.assertRaises(trust.TrustError):
+            trust.load_challenge(challenge_path)
+
+    def test_challenge_mode_rejects_bad_grant_and_discards_challenge(self):
+        """Delete the challenge and fail before binding when verification fails."""
+        args, _store, challenge_path, grant_path = self.challenge_args()
+        origin.save_signed_grant(self.record, grant_path)
+        with self.assertRaises(trust.TrustError):
+            resolve_scope(args)
+        self.assertFalse(challenge_path.exists())
+
+    def test_challenge_wait_honors_expired_deadline(self):
+        """Never wait past a challenge deadline when no grant arrives."""
+        missing = self.root / "missing-grant.json"
+        moments = iter((0, 50))
+        with self.assertRaisesRegex(ValueError, "expired"):
+            wait_for_origin_grant(
+                missing, 50, clock=lambda: next(moments), sleep=lambda _: None,
+            )
+
+    def test_trust_store_launch_requires_session_token_file(self):
+        """Reject a challenge broker before it can bind without capability binding."""
+        args, _store, _challenge, _grant = self.challenge_args()
+        args.session_token_file = None
+        args.audit_log = None
+        with self.assertRaisesRegex(ValueError, "session-token-file"):
+            launch_broker(args, self.root)
 
     def test_legacy_scope_resolution_remains_unchanged(self):
         """Keep unsigned CLI scope available for existing lab smokes."""

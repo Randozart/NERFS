@@ -17,12 +17,19 @@ from pathlib import Path
 
 import workspace_isolation as isolation
 import workspace_origin as origin
+import workspace_seccomp as seccomp
+import workspace_session_binding as binding
+import workspace_trust as trust
 
 DEFAULT_BROKER_START_TIMEOUT = 20.0
 DEFAULT_BROKER_STOP_TIMEOUT = 20.0
 DEFAULT_SCOPE_TTL_NS = 60_000_000_000
 SOCKET_NAMES = ("operator.sock", "client.sock")
+ORIGIN_CHALLENGE_NAME = "origin-challenge.json"
+ORIGIN_GRANT_NAME = "origin-grant.json"
+SECCOMP_FILTER_NAME = "seccomp.bpf"
 BROKER_ENV_ALLOWLIST = (
+    "NERFS_ACCESS_LIB",
     "NERFS_WORKSPACE_LIB",
     "NERFS_SCOPE_LIB",
     "NERFS_NODES_LIB",
@@ -51,11 +58,13 @@ class SessionConfig:
     workspace_dir: Path | None = None
     signing_key: Path | None = None
     public_key: Path | None = None
+    trust_store: Path | None = None
     broker: Path | None = None
     audit_log: Path | None = None
     sandbox: str = "bwrap"
     network: str = "shared"
     landlock: bool = False
+    seccomp: bool = True
     limits: isolation.IsolationLimits = field(default_factory=isolation.IsolationLimits)
     command: tuple[str, ...] = ("/bin/sh",)
     keep: bool = False
@@ -75,7 +84,14 @@ class PreparedSession:
     session_id: str
     session_nonce: str
     launcher_id: str
-    grant: origin.OriginGrant
+    grant: origin.OriginGrant | None
+    signing_key_path: Path
+    trust_store: Path | None
+    origin_mode: str
+    challenge_path: Path
+    token_file: Path
+    session_token: str
+    seccomp_filter: Path | None
     ephemeral_key: bool
     ephemeral_state: bool
     ephemeral_work: bool
@@ -92,6 +108,36 @@ class _PreparationProgress:
     state_created: bool = False
     work_ephemeral: bool = False
     artifacts: list[Path] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _SessionResources:
+    """Paths and secrets allocated before origin material is selected."""
+
+    session_id: str
+    private_dir: Path
+    tmp_dir: Path
+    work_created: bool
+    token_file: Path
+    session_token: str
+    seccomp_filter: Path | None
+
+
+@dataclass(frozen=True)
+class _PreparedOrigin:
+    """Direct or challenge-origin material assembled for one session."""
+
+    grant: origin.OriginGrant | None
+    grant_path: Path
+    signing_key_path: Path
+    public_key_path: Path
+    launcher_id: str
+    session_nonce: str
+    trust_store: Path | None
+    origin_mode: str
+    challenge_path: Path
+    ephemeral_key: bool
+    artifacts: tuple[Path, ...]
 
 
 def clock_boottime_ns():
@@ -147,7 +193,7 @@ def _validate_execution_options(config):
         raise ValueError("sandbox must be 'bwrap' or 'setpriv'")
     if config.network not in {"shared", "isolated"}:
         raise ValueError("network must be 'shared' or 'isolated'")
-    for name in ("landlock", "keep", "quiet"):
+    for name in ("landlock", "seccomp", "keep", "quiet"):
         if type(getattr(config, name)) is not bool:
             raise TypeError(f"{name} must be a bool")
     if not isinstance(config.limits, isolation.IsolationLimits):
@@ -164,8 +210,17 @@ def _validate_config(config):
     _validate_scope_text(config)
     _validate_scope_limits(config)
     _validate_execution_options(config)
+    _validate_trust_options(config)
     command = isolation.validate_command(config.command)
     return client_gid, command
+
+
+def _validate_trust_options(config):
+    """Require enrolled key material when a trust store anchors the session."""
+    if config.trust_store is None:
+        return
+    if config.signing_key is None or config.public_key is None:
+        raise ValueError("--trust-store requires --signing-key and --public-key")
 
 
 def _checked_directory(path, *, owner, mode, label):
@@ -374,12 +429,34 @@ def _issued_time(now_ns):
     return issued
 
 
-def _sign_session_grant(config, private_dir, session_id, session_nonce, now_ns):
-    """Create credentials, sign one grant, persist it and report ephemeral files."""
+def _prepare_session_token(private_dir, session_id):
+    """Create one owner-only bearer token file for the broker startup."""
+    token = binding.generate_token()
+    path = private_dir / f"{session_id}.{binding.TOKEN_FILE_NAME}"
+    try:
+        binding.save_token_file(path, token)
+    except (OSError, ValueError) as error:
+        raise SessionError("cannot persist session capability token") from error
+    return path, token
+
+
+def _prepare_seccomp_filter(state_dir, session_id):
+    """Write the classic-BPF filter where the dropped client UID can read it."""
+    path = state_dir / f"{session_id}.{SECCOMP_FILTER_NAME}"
+    try:
+        seccomp.write_filter(path, mode=0o644)
+    except (OSError, ValueError, seccomp.SeccompError) as error:
+        raise SessionError(f"cannot write seccomp filter: {error}") from error
+    return path
+
+
+def _sign_direct_session(config, private_dir, session_id, now_ns):
+    """Create lab-fallback keys, sign one grant and report ephemeral artifacts."""
     private_key, public_key, launcher_id, ephemeral_key = _origin_keys(
         config, private_dir, session_id,
     )
     issued = _issued_time(now_ns)
+    session_nonce = secrets.token_hex(32)
     grant = origin.OriginGrant(
         workspace=config.workspace,
         operation=config.operation,
@@ -394,12 +471,15 @@ def _sign_session_grant(config, private_dir, session_id, session_nonce, now_ns):
     )
     try:
         record = origin.sign_grant(grant, private_key, public_key)
-        grant_path = private_dir / f"{session_id}.origin.json"
+        grant_path = private_dir / f"{session_id}.{ORIGIN_GRANT_NAME}"
         origin.save_signed_grant(record, grant_path)
     except origin.OriginError as error:
         raise SessionError(f"cannot sign origin grant: {error}") from error
     ephemeral_paths = (private_key, public_key) if ephemeral_key else ()
-    return grant, grant_path, public_key, ephemeral_key, ephemeral_paths
+    return (
+        grant, grant_path, private_key, public_key, launcher_id,
+        session_nonce, ephemeral_key, ephemeral_paths,
+    )
 
 
 def _remove_artifact(artifact):
@@ -427,42 +507,114 @@ def _cleanup_failed_preparation(progress):
             pass
 
 
+def _prepare_resources(config, progress, client_gid):
+    """Create state, private directory, token, seccomp filter and workspace."""
+    progress.state, progress.ephemeral_state, progress.state_created = (
+        _create_state(config.state_dir)
+    )
+    private = _ensure_private_dir(progress.state)
+    session_id = f"sess-{secrets.token_hex(8)}"
+    token_file, session_token = _prepare_session_token(private, session_id)
+    progress.artifacts.append(token_file)
+    filter_path = (
+        _prepare_seccomp_filter(progress.state, session_id)
+        if config.seccomp else None
+    )
+    if filter_path is not None:
+        progress.artifacts.append(filter_path)
+    progress.work, tmp_dir, progress.work_ephemeral, work_created = (
+        _prepare_workspace(config, progress.state, client_gid, session_id)
+    )
+    return _SessionResources(
+        session_id, private, tmp_dir, work_created,
+        token_file, session_token, filter_path,
+    )
+
+
+def _prepare_challenge_origin(config, private, session_id):
+    """Select enrolled launcher keys without signing before the broker nonce."""
+    trust_store = _optional_absolute(config.trust_store, "trust_store")
+    signing_key, public_key, launcher_id, ephemeral_key = _origin_keys(
+        config, private, session_id,
+    )
+    if ephemeral_key:
+        raise SessionError("trust-store sessions require configured signing keys")
+    try:
+        trust.require_active_public_key(trust_store, launcher_id)
+    except (OSError, TypeError, ValueError) as error:
+        raise SessionError(f"origin key is not trusted: {error}") from error
+    challenge_path = private / f"{session_id}.{ORIGIN_CHALLENGE_NAME}"
+    return _PreparedOrigin(
+        None,
+        private / f"{session_id}.{ORIGIN_GRANT_NAME}",
+        signing_key,
+        public_key,
+        launcher_id,
+        "",
+        trust_store,
+        "challenge",
+        challenge_path,
+        False,
+        (),
+    )
+
+
+def _prepare_origin(config, private, session_id, now_ns):
+    """Prepare challenge origin or one explicitly lab-fallback signed grant."""
+    if config.trust_store is not None:
+        return _prepare_challenge_origin(config, private, session_id)
+    (
+        grant, grant_path, signing_key, public_key, launcher_id,
+        session_nonce, ephemeral_key, ephemeral_paths,
+    ) = _sign_direct_session(config, private, session_id, now_ns)
+    challenge_path = private / f"{session_id}.{ORIGIN_CHALLENGE_NAME}"
+    return _PreparedOrigin(
+        grant, grant_path, signing_key, public_key, launcher_id,
+        session_nonce, None, "direct", challenge_path, ephemeral_key,
+        (*ephemeral_paths, grant_path),
+    )
+
+
+def _build_prepared_session(progress, resources, material):
+    """Project completed preparation state into the immutable session record."""
+    return PreparedSession(
+        state_dir=progress.state,
+        private_dir=resources.private_dir,
+        work_dir=progress.work,
+        tmp_dir=resources.tmp_dir,
+        grant_path=material.grant_path,
+        public_key_path=material.public_key_path,
+        session_id=resources.session_id,
+        session_nonce=material.session_nonce,
+        launcher_id=material.launcher_id,
+        grant=material.grant,
+        signing_key_path=material.signing_key_path,
+        trust_store=material.trust_store,
+        origin_mode=material.origin_mode,
+        challenge_path=material.challenge_path,
+        token_file=resources.token_file,
+        session_token=resources.session_token,
+        seccomp_filter=resources.seccomp_filter,
+        ephemeral_key=material.ephemeral_key,
+        ephemeral_state=progress.ephemeral_state,
+        ephemeral_work=progress.work_ephemeral,
+        workspace_dir_created=resources.work_created,
+    )
+
+
 def prepare_session(config, *, now_ns=None):
-    """Create private session state and sign one live launcher origin grant."""
+    """Create private session state, token, filter and direct or challenge origin."""
     client_gid, _command = _validate_config(config)
     isolation.validate_identity(config.client_uid, client_gid)
     progress = _PreparationProgress()
     try:
-        progress.state, progress.ephemeral_state, progress.state_created = (
-            _create_state(config.state_dir)
+        resources = _prepare_resources(config, progress, client_gid)
+        material = _prepare_origin(
+            config, resources.private_dir, resources.session_id, now_ns,
         )
-        private = _ensure_private_dir(progress.state)
-        session_id = f"sess-{secrets.token_hex(8)}"
-        session_nonce = secrets.token_hex(32)
-        progress.work, tmp_dir, progress.work_ephemeral, work_created = (
-            _prepare_workspace(config, progress.state, client_gid, session_id)
-        )
-        grant, grant_path, public_key, ephemeral_key, ephemeral_paths = (
-            _sign_session_grant(config, private, session_id, session_nonce, now_ns)
-        )
-        progress.artifacts = [*ephemeral_paths, grant_path]
+        progress.artifacts.extend(material.artifacts)
         _validate_audit_path(_optional_absolute(config.audit_log, "audit_log"))
-        return PreparedSession(
-            state_dir=progress.state,
-            private_dir=private,
-            work_dir=progress.work,
-            tmp_dir=tmp_dir,
-            grant_path=grant_path,
-            public_key_path=public_key,
-            session_id=session_id,
-            session_nonce=session_nonce,
-            launcher_id=grant.launcher_id,
-            grant=grant,
-            ephemeral_key=ephemeral_key,
-            ephemeral_state=progress.ephemeral_state,
-            ephemeral_work=progress.work_ephemeral,
-            workspace_dir_created=work_created,
-        )
+        return _build_prepared_session(progress, resources, material)
     except BaseException:
         _cleanup_failed_preparation(progress)
         raise
@@ -499,19 +651,27 @@ def resolve_broker(configured=None):
 
 
 def broker_command(broker, config, prepared):
-    """Build the signed-origin broker invocation; scope comes only from the grant."""
+    """Build the broker invocation for direct or challenge origin verification."""
     command = [
         str(broker),
         str(prepared.state_dir),
         "--client-uid",
         str(config.client_uid),
-        "--origin-grant",
-        str(prepared.grant_path),
-        "--origin-public-key",
-        str(prepared.public_key_path),
-        "--session-nonce",
-        prepared.session_nonce,
     ]
+    if prepared.origin_mode == "challenge":
+        command.extend((
+            "--trust-store", str(prepared.trust_store),
+            "--session-id", prepared.session_id,
+            "--challenge-path", str(prepared.challenge_path),
+            "--origin-grant", str(prepared.grant_path),
+        ))
+    else:
+        command.extend((
+            "--origin-grant", str(prepared.grant_path),
+            "--origin-public-key", str(prepared.public_key_path),
+            "--session-nonce", prepared.session_nonce,
+        ))
+    command.extend(("--session-token-file", str(prepared.token_file)))
     audit = _optional_absolute(config.audit_log, "audit_log")
     if audit is not None:
         command.extend(("--audit-log", str(audit)))
@@ -576,6 +736,65 @@ def _parent_death_broker_command(command):
     return [setpriv, "--pdeathsig=kill", "--", *command]
 
 
+def _load_session_challenge(path, config, prepared):
+    """Load one broker challenge and verify its session and UID binding."""
+    try:
+        challenge = trust.load_challenge(path)
+    except (OSError, TypeError, ValueError) as error:
+        raise SessionError(f"invalid broker origin challenge: {error}") from error
+    if challenge.session_id != prepared.session_id:
+        raise SessionError("broker origin challenge session mismatch")
+    if challenge.client_uid != config.client_uid:
+        raise SessionError("broker origin challenge client UID mismatch")
+    return challenge
+
+
+def _wait_for_challenge(process, config, prepared, timeout):
+    """Wait for the broker-issued fresh nonce before signing the grant."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise SessionError("broker exited before issuing an origin challenge")
+        if os.path.lexists(prepared.challenge_path):
+            return _load_session_challenge(
+                prepared.challenge_path, config, prepared,
+            )
+        time.sleep(0.02)
+    raise SessionError("broker did not issue an origin challenge in time")
+
+
+def _submit_challenge_grant(config, prepared, challenge):
+    """Sign the broker challenge with the enrolled launcher key."""
+    issued = clock_boottime_ns()
+    if issued < challenge.issued_ns:
+        raise SessionError("origin clock predates the broker challenge")
+    grant = origin.OriginGrant(
+        workspace=config.workspace,
+        operation=config.operation,
+        prefix=config.prefix,
+        uses=config.uses,
+        client_uid=config.client_uid,
+        session_id=challenge.session_id,
+        session_nonce=challenge.nonce,
+        issued_ns=issued,
+        deadline_ns=issued + config.ttl_ns,
+        launcher_id=prepared.launcher_id,
+    )
+    try:
+        record = origin.sign_grant(
+            grant, prepared.signing_key_path, prepared.public_key_path,
+        )
+        trust.verify_grant_against_store(
+            record, prepared.trust_store, issued,
+            expected_nonce=challenge.nonce,
+            expected_client_uid=config.client_uid,
+        )
+        origin.save_signed_grant(record, prepared.grant_path)
+    except (origin.OriginError, trust.TrustError) as error:
+        raise SessionError(f"cannot sign broker challenge: {error}") from error
+    return grant
+
+
 def _start_broker(broker, config, prepared, client_gid):
     """Start the broker with a bounded startup window and retained diagnostics."""
     command = _parent_death_broker_command(broker_command(broker, config, prepared))
@@ -594,6 +813,11 @@ def _start_broker(broker, config, prepared, client_gid):
         log.close()
         raise SessionError(f"cannot start broker: {error}") from error
     try:
+        if prepared.origin_mode == "challenge":
+            challenge = _wait_for_challenge(
+                process, config, prepared, DEFAULT_BROKER_START_TIMEOUT,
+            )
+            _submit_challenge_grant(config, prepared, challenge)
         _wait_for_broker(process, prepared.state_dir, DEFAULT_BROKER_START_TIMEOUT)
     except BaseException as error:
         status = _stop_process(process, DEFAULT_BROKER_STOP_TIMEOUT)
@@ -690,8 +914,15 @@ def _restore_forwarding(previous):
             pass
 
 
-def session_plan(config, prepared, client_gid, command):
-    """Build the isolated child command with only the broker state exposed read-only."""
+def session_plan(config, prepared, command, *, token_fd=None):
+    """Build the isolated child command with read-only state and session binding."""
+    client_gid = config.client_uid if config.client_gid is None else config.client_gid
+    seccomp_filter = prepared.seccomp_filter if config.seccomp else None
+    if config.seccomp and seccomp_filter is None:
+        raise SessionError("seccomp was requested but no filter was prepared")
+    extra_environment = (
+        None if token_fd is None else binding.bind_environment(token_fd)
+    )
     return isolation.build_launch_plan(
         command,
         client_uid=config.client_uid,
@@ -705,6 +936,8 @@ def session_plan(config, prepared, client_gid, command):
         landlock=config.landlock,
         limits=config.limits,
         read_only_paths=(prepared.state_dir,),
+        seccomp_filter=seccomp_filter,
+        extra_environment=extra_environment,
         user="workspace",
     )
 
@@ -715,20 +948,23 @@ def _diagnose_session(config, prepared):
         return
     key_kind = "ephemeral-key" if prepared.ephemeral_key else "configured-key"
     landlock = "on" if config.landlock else "off"
+    seccomp_state = "on" if config.seccomp else "off"
     print(
-        f"nerfs-session: {prepared.session_id} {key_kind} "
-        f"sandbox={config.sandbox} network={config.network} landlock={landlock}",
+        f"nerfs-session: {prepared.session_id} origin={prepared.origin_mode} "
+        f"{key_kind} sandbox={config.sandbox} network={config.network} "
+        f"landlock={landlock} seccomp={seccomp_state}",
         file=sys.stderr,
     )
 
 
-def _spawn_isolated(plan, pending_signal):
+def _spawn_isolated(plan, pending_signal, *, pass_fds=()):
     """Launch one exact no-shell plan and forward an already pending signal."""
     try:
         child = subprocess.Popen(
             plan.command,
             env=plan.environment,
             close_fds=True,
+            pass_fds=pass_fds,
         )
     except OSError as error:
         raise SessionError(f"cannot launch isolated command: {error}") from error
@@ -795,9 +1031,18 @@ def launch_session(config):
             broker, config, prepared, client_gid,
         )
         phase[0] = "running"
-        plan = session_plan(config, prepared, client_gid, command)
-        _diagnose_session(config, prepared)
-        child = _spawn_isolated(plan, pending_signal)
+        try:
+            token_fd = binding.create_token_memfd(prepared.session_token)
+        except (OSError, RuntimeError) as error:
+            raise SessionError("cannot create session capability descriptor") from error
+        try:
+            plan = session_plan(config, prepared, command, token_fd=token_fd)
+            _diagnose_session(config, prepared)
+            child = _spawn_isolated(
+                plan, pending_signal, pass_fds=(token_fd,),
+            )
+        finally:
+            os.close(token_fd)
         active_child[0] = child
         child_status = child.wait()
         active_child[0] = None
@@ -837,6 +1082,7 @@ def _build_parser():
     parser.add_argument("--workspace-dir", type=Path)
     parser.add_argument("--signing-key", type=Path)
     parser.add_argument("--public-key", type=Path)
+    parser.add_argument("--trust-store", type=Path)
     parser.add_argument("--broker", type=Path)
     parser.add_argument("--audit-log", type=Path)
     parser.add_argument(
@@ -849,7 +1095,11 @@ def _build_parser():
     )
     parser.add_argument(
         "--landlock", action="store_true",
-        help="add setpriv Landlock allowlist (requires --sandbox setpriv)",
+        help="add Landlock allowlist (setpriv or inner bubblewrap setpriv)",
+    )
+    parser.add_argument(
+        "--no-seccomp", action="store_true",
+        help="disable the default classic-BPF seccomp filter",
     )
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--quiet", action="store_true")
@@ -876,11 +1126,13 @@ def _config_from_args(args):
         workspace_dir=args.workspace_dir,
         signing_key=args.signing_key,
         public_key=args.public_key,
+        trust_store=args.trust_store,
         broker=args.broker,
         audit_log=args.audit_log,
         sandbox=args.sandbox,
         network=args.network,
         landlock=args.landlock,
+        seccomp=not args.no_seccomp,
         command=tuple(command),
         keep=args.keep,
         quiet=args.quiet,

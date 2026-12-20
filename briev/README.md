@@ -33,7 +33,7 @@ source hand-formatted with its SPDX header and intent comments;
 
 ## Additional policy libraries
 
-`make test` builds and verifies four companion policy libraries:
+`make test` builds and verifies five companion policy libraries:
 
 - [scope.bv](scope.bv) → `scope.so`: launcher-assigned workspace/operation
   scope, exact-or-prefix matching, use budget, strict deadline and revocation.
@@ -42,22 +42,27 @@ source hand-formatted with its SPDX header and intent comments;
 - [nodes.bv](nodes.bv) → `nodes.so`: multi-node name and payload validation,
   canonical request keys, replay decisions and generation transitions. All
   exports are pure; four local numeric contracts are proven.
-- [audit.bv](audit.bv) → `audit.so`: fixed event/decision/reason vocabularies
-  and strict bounded UTF-8-hex field validation. All exports are pure; three
-  local numeric contracts are proven.
+- [audit.bv](audit.bv) → `audit.so`: fixed event/decision/reason
+  vocabularies, strict bounded UTF-8-hex field validation and the fixed-width
+  audit chain hash predicate. All exports are pure; three local numeric
+  contracts are proven.
 - [origin.bv](origin.bv) → `origin.so`: signed-origin grant version/use/UID
   and clock bounds, exact issued-to-deadline arithmetic, strict UTF-8-hex
   text validation and fixed-width lowercase hex validation. Exports are pure;
   five local numeric contracts are proven.
+- [access.bv](access.bv) → `access.so`: live protected-read decisions for
+  record snapshots and node list/read, including strict scope flags, clock
+  ordering and resource/operation pairs. Exports are pure; three local
+  numeric contracts are proven.
 
 Their Python adapters are `workspace_scope.py`, `workspace_nodes.py`,
-`workspace_audit.py` and `workspace_origin.py`; the installed copies sit
-beside the corresponding `libnerfs-*.so` files. Ed25519 signature operations
-and canonical JSON publication stay in the Python/OpenSSL host adapter and
-are covered by the real-OpenSSL tests. String validation, CStr/hex boundary
-conversion and stateful scope transitions remain outside the verifier's
-word model and are covered by their compiled C-ABI tests and the broker/VM
-smokes.
+`workspace_audit.py`, `workspace_origin.py` and `workspace_access.py`; the
+installed copies sit beside the corresponding `libnerfs-*.so` files. Ed25519
+signature operations, enrolled trust stores and canonical JSON publication
+stay in the Python/OpenSSL host adapter and are covered by the
+real-OpenSSL tests. String validation, CStr/hex boundary conversion and
+stateful scope transitions remain outside the verifier's word model and are
+covered by their compiled C-ABI tests and the broker/VM smokes.
 
 ## Build and run
 

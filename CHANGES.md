@@ -201,3 +201,40 @@ branches are now mutually exclusive. Documentation now states plainly that
 software keys, optional namespaces/Landlock and the lab session are not
 hardware identity, a WSL/Wine boundary, a trusted display or an independent
 recovery path.
+
+## 2026-12-20 09:20 CET
+
+Added the read-origin-isolation increment. A new Briev policy module
+`briev/access.bv` owns live protected-read decisions for record snapshots and
+node list/read; the broker rechecks that decision at operation time and
+exposes a content-free `read_check` command. The record and node FUSE mounts
+bind a per-connection bearer capability before commands and revalidate live
+reads on held handles: expiry/revocation returns `EACCES`, and renamed or
+unlinked nodes return `ENOENT`. `workspace_session_binding.py` generates the
+32-byte token, stores it owner-only for broker startup and passes a sealed
+memfd to the child through `NERFS_SESSION_TOKEN_FD`.
+
+Replaced launcher-chosen keys as the default trust path with an enrolled
+Ed25519 trust store and broker-issued challenges (`workspace_trust.py`). The
+broker persists a fresh nonce/session/client-UID window before binding any
+socket, verifies the launcher's signed grant against the active enrolled key,
+consumes the challenge once and only then serves. Explicit direct/ephemeral
+key mode remains an acknowledged lab fallback. Audit records are now
+SHA-256 chained through `previous_hash` and `record_hash`; reads verify the
+full chain. The chain is unkeyed, so whole-tail truncation still requires an
+externally retained chain head.
+
+Added classic-BPF seccomp generation (`workspace_seccomp.py`) with
+architecture/ABI checks, syscall denylist, namespace-flag filtering and
+`clone3` `ENOSYS` fallback. Seccomp is on by default for `nerfs-session`;
+`--no-seccomp` is an explicit diagnostic opt-out. Bubblewrap composes
+Landlock and seccomp via an inner `setpriv`, while setpriv mode composes them
+directly. The install target and VM staging now carry the new modules,
+libraries and installed `libnerfs-access.so`.
+
+Verification: full suite passed 194 tests; staged install/FUSE smokes passed;
+the disposable QEMU smoke printed `NERFS_VM_PASSED` after challenge origin,
+token binding, `ptrace` seccomp denial, audit-chain verification and replay
+rejection; managed Ruff, Bandit (medium/high), Praetor and shell syntax checks
+passed. The guest does not claim hardware identity, a WSL/Wine boundary,
+trusted display or independent recovery.

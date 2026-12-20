@@ -85,6 +85,31 @@ defn valid_utf8_hex(text: String, minimum: Int, maximum: Int)
     term count >= minimum && count <= maximum;
 };
 
+// Return one when the decoded byte at a hex offset is ASCII lowercase hex.
+defn audit_decoded_hex_char(text: String, index: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    let code: Int = hex_byte(text, index);
+    when code >= 48 && code <= 57 { term 1; };
+    when code >= 97 && code <= 102 { term 1; };
+    term 0;
+};
+
+// Scan the decoded bytes of a hex string for ASCII lowercase hex digits.
+defn audit_decoded_hex_scan(text: String, index: Int, length: Int)
+    [true][term >= 0 && term <= 1] -> Int {
+    when index < 0 || index + 1 >= length { term 0; };
+    when audit_decoded_hex_char(text, index) == 0 { term 1; };
+    term audit_decoded_hex_scan(text, index + 2, length);
+};
+
+// Validate a 64-character lowercase ASCII hex chain hash (passed as UTF-8 hex).
+defn valid_hash_hex(text: String)
+    [true][term == true || term == false] -> Bool {
+    when text::Length != 128 { term false; };
+    when hex_scan(text, 0, 128) != 0 { term false; };
+    term audit_decoded_hex_scan(text, 0, 128) == 0;
+};
+
 // Classify the fixed audit event vocabulary from lowercase hex.
 defn event_name_code(token: String)
     [true][term >= 0 && term <= 9] -> Int {
@@ -154,4 +179,11 @@ export defn nerfs_audit_decision_code(decision_hex: CStr) -> Int {
 export defn nerfs_audit_reason_code(reason_hex: CStr) -> Int {
     let token: String = reason_hex as String;
     term reason_name_code(token);
+};
+
+// Accept one chain hash encoded as UTF-8 hex of 64 lowercase ASCII hex digits.
+export defn nerfs_audit_hash_ok(value_hex: CStr) -> Int {
+    let text: String = value_hex as String;
+    when valid_hash_hex(text) { term 1; };
+    term 0;
 };

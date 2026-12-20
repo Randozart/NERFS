@@ -39,9 +39,11 @@ record remains readable and the interrupted operation has no receipt.
 The staged guest also checks the multi-node broker namespace and
 `nerfs-nodes-mount` (create, write/fsync approval, denial, dirty close, stale
 generation, rename, unlink, direct RPC append/truncate/delete and durable
-remount), then runs `nerfs-session` with a configured Ed25519 keypair under
-`setpriv`: the child sees UID 1, a scrubbed environment and rlimits, the
-broker verifies the signed origin grant, audit records carry session and
-launcher IDs, and a replayed grant with the wrong nonce or UID is rejected
-without binding sockets. The guest does not claim hardware identity or a
-production WSL/Wine boundary.
+remount), then runs `nerfs-session` under `setpriv` with an enrolled Ed25519
+key and trust store: the broker issues a challenge, the child sees UID 1, a
+scrubbed environment and rlimits, inherits the session-token memfd, binds a
+broker connection, observes `ptrace` denied with `EPERM` by seccomp, and
+leaves a verified SHA-256-chained audit log. Replayed grants with the old
+nonce or wrong UID are rejected without binding sockets. The guest does not
+claim hardware identity or a production WSL/Wine boundary; bubblewrap and
+Landlock composition are observed in the host kernel tests when supported.

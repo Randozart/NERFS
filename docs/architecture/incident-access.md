@@ -78,12 +78,15 @@ See the [incident exercises](evaluation.md#incident-exercises) for proposed thre
 ## Lab progress against this proposal (20 December 2026)
 
 The current lab has the beginning of the access path, not the emergency
-path. `nerfs-session` creates a disposable signed session and a separate UID
-workspace without requiring an external USB or keyboard mash, and the
-broker derives its scope/deadline from the verified Ed25519 grant. The VM
-smoke checks the signed grant, audit metadata, cleanup, distinct-UID process
-launch and resource limits. This keeps ordinary lab work predictable and
-does not obstruct operations with a puzzle.
+path. `nerfs-session` receives a broker-issued challenge, signs it with an
+enrolled Ed25519 key, binds every broker connection to a per-session
+capability and launches a separate UID workspace with seccomp enabled by
+default. The broker rechecks the live Briev read decision for every read and
+held FUSE handle; the audit log is SHA-256 chained. No external USB or
+keyboard mash is required for routine lab work. The VM smoke checks the
+challenge/grant, token binding, seccomp denial, audit chain, cleanup,
+distinct-UID execution and resource limits. This keeps ordinary work
+predictable and does not obstruct operations with a puzzle.
 
 Still required before relying on it during a production incident:
 
@@ -93,7 +96,8 @@ Still required before relying on it during a production incident:
   trusted operator display that shows the actual broker target and expiry;
 - an independent management console that can repair a failed broker, WSL or
   isolation layer without asking the failed system for a grant;
-- retention and reconciliation of audit evidence outside the affected host;
+- an externally retained audit chain head, retention and reconciliation
+  outside the affected host (the local chain is unkeyed);
 - a deliberate policy for real secrets, emergency activation and post-incident
   revocation.
 

@@ -88,6 +88,14 @@ class AuditPolicyTests(unittest.TestCase):
             with self.subTest(encoded=encoded[:20], minimum=minimum, maximum=maximum):
                 self.assertEqual(audit.text_ok(encoded, minimum, maximum), 0)
 
+    def test_briev_hash_validation(self):
+        """Require exactly 64 lowercase ASCII hex digits through Briev."""
+        self.assertTrue(audit.hash_ok("a" * 64))
+        self.assertTrue(audit.hash_ok("0123456789abcdef" * 4))
+        for value in ("A" * 64, "g" * 64, "a" * 63, "a" * 65, "é" * 64):
+            with self.subTest(value=value[:8]):
+                self.assertFalse(audit.hash_ok(value))
+
 
 class AuditLogTests(unittest.TestCase):
     """Verify durable append, validation failure and crash-tail handling."""
@@ -179,11 +187,10 @@ class AuditLogTests(unittest.TestCase):
             self.log.read_complete_records()
 
         other = Path(self.enterContext(tempfile.TemporaryDirectory())) / "other.jsonl"
-        other.write_text(
-            '{"timestamp_ns": 1, "event": "grant", "decision": "allowed"}\n',
-            encoding="ascii",
-        )
-        with self.assertRaisesRegex(audit.AuditCorrupt, "non-canonical"):
+        other.write_bytes(audit.encode_record(
+            {"timestamp_ns": 1, "event": "grant", "decision": "allowed"}
+        ))
+        with self.assertRaisesRegex(audit.AuditCorrupt, "missing hash chain"):
             audit.AuditLog(other).read_records()
 
     def test_permission_fail_closed(self):
@@ -217,6 +224,98 @@ class AuditLogTests(unittest.TestCase):
                          {f"concurrent-{index}" for index in range(count)})
         self.assertEqual(len(written), count)
         self.assertTrue(self.path.read_bytes().endswith(b"\n"))
+
+
+    def test_chain_hashes_links_and_external_head(self):
+        """Chain each record to the prior hash and verify an external head."""
+        first = self.log.append(sample())
+        second = self.log.append(sample(timestamp_ns=2_000, request_id="req-2"))
+        third = self.log.append(sample(timestamp_ns=3_000, request_id="req-3"))
+        self.assertEqual(first["previous_hash"], audit.GENESIS_HASH)
+        self.assertEqual(second["previous_hash"], first["record_hash"])
+        self.assertEqual(third["previous_hash"], second["record_hash"])
+        self.assertEqual(self.log.chain_head(), third["record_hash"])
+        records = self.log.read_records()
+        self.assertEqual(
+            audit.verify_chain(records, expected_head=third["record_hash"]),
+            third["record_hash"],
+        )
+        with self.assertRaisesRegex(audit.AuditCorrupt, "head mismatch"):
+            audit.verify_chain(records, expected_head="f" * 64)
+        self.assertIsNone(audit.verify_chain([]))
+        empty = Path(self.enterContext(tempfile.TemporaryDirectory())) / "empty.jsonl"
+        self.assertIsNone(audit.AuditLog(empty).chain_head())
+
+    def test_chain_tamper_reorder_delete_and_missing_hashes(self):
+        """Detect field edits, reordering, deletion and removed chain fields."""
+        for index in range(3):
+            self.log.append(sample(timestamp_ns=index, request_id=f"req-{index}"))
+        records = self.log.read_records()
+        tampered = [dict(record) for record in records]
+        tampered[1]["timestamp_ns"] += 1
+        with self.assertRaisesRegex(audit.AuditCorrupt, "hash mismatch"):
+            audit.verify_chain(tampered)
+        reordered = [records[0], records[2], records[1]]
+        with self.assertRaisesRegex(audit.AuditCorrupt, "broken audit chain|hash mismatch"):
+            audit.verify_chain(reordered)
+        deleted = [records[0], records[2]]
+        with self.assertRaisesRegex(audit.AuditCorrupt, "broken audit chain"):
+            audit.verify_chain(deleted)
+        missing = [dict(record) for record in records]
+        missing[1].pop("record_hash")
+        with self.assertRaisesRegex(audit.AuditCorrupt, "missing hash chain"):
+            audit.verify_chain(missing)
+        with self.assertRaisesRegex(audit.AuditCorrupt, "broken audit chain"):
+            audit.verify_chain([dict(records[0], previous_hash="f" * 64)])
+
+    def test_chain_truncation_is_detected_by_external_head(self):
+        """An externally retained head detects whole-tail truncation."""
+        for index in range(3):
+            self.log.append(sample(timestamp_ns=index, request_id=f"req-{index}"))
+        original = self.log.read_records()
+        self.assertEqual(self.log.truncate_incomplete_tail(), 0)
+        prefix = original[:2]
+        self.assertEqual(audit.verify_chain(prefix), prefix[-1]["record_hash"])
+        with self.assertRaisesRegex(audit.AuditCorrupt, "head mismatch"):
+            audit.verify_chain(prefix, expected_head=original[-1]["record_hash"])
+
+    def test_caller_cannot_supply_chain_fields(self):
+        """Reserve chain fields for the audit sink and create no file on failure."""
+        with self.assertRaisesRegex(ValueError, "managed by the audit log"):
+            self.log.append(sample(previous_hash="0" * 64))
+        with self.assertRaisesRegex(ValueError, "managed by the audit log"):
+            self.log.append(sample(record_hash="0" * 64))
+        self.assertFalse(self.path.exists())
+
+    def test_file_tamper_breaks_verified_reads(self):
+        """Rewriting a complete line with its old hash is rejected on read."""
+        for index in range(2):
+            self.log.append(sample(timestamp_ns=index, request_id=f"req-{index}"))
+        records = self.log.read_records()
+        records[0]["operation"] = "changed"
+        raw = b"".join(audit.encode_record(record) for record in records)
+        self.path.write_bytes(raw)
+        self.path.chmod(0o600)
+        with self.assertRaisesRegex(audit.AuditCorrupt, "hash mismatch"):
+            audit.AuditLog(self.path).read_records()
+        self.path.unlink()
+        self.assertIsNone(audit.AuditLog(self.path).chain_head())
+
+    def test_append_rejects_two_record_genesis_tamper(self):
+        """Even a two-line tail rejects a mismatched genesis link on append."""
+        first = self.log.append(sample())
+        second = self.log.append(sample(timestamp_ns=2_000, request_id="req-2"))
+        forged = dict(first, previous_hash="f" * 64)
+        forged["record_hash"] = audit._record_hash(forged)
+        forged_second = dict(second, previous_hash=forged["record_hash"])
+        forged_second["record_hash"] = audit._record_hash(forged_second)
+        self.assertEqual(second["previous_hash"], first["record_hash"])
+        body = audit._canonical_bytes(forged) + b"\n"
+        body += audit._canonical_bytes(forged_second) + b"\n"
+        self.path.write_bytes(body)
+        self.path.chmod(0o600)
+        with self.assertRaisesRegex(audit.AuditCorrupt, "broken audit chain at genesis"):
+            self.log.append(sample(timestamp_ns=3_000))
 
 
 if __name__ == "__main__":

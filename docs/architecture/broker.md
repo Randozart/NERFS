@@ -161,45 +161,75 @@ exposes the same broker namespace through FUSE; it is a separate mount, so
 the fixed `/record` incompatible change is preserved. See
 [writes.md](writes.md#mounted-node-namespace).
 
-## Signed launcher origin grants
+## Enrolled challenge-bound origin grants
 
-[workspace_origin.py](../../workspace_origin.py) implements Ed25519
-signing and verification through the local OpenSSL executable, with no
-Python crypto dependency. The grant is canonical compact ASCII JSON whose
-signature covers `version`, `workspace`, `operation`, `prefix`, `uses`,
-`client_uid`, `session_id`, `session_nonce`, `issued_ns`, `deadline_ns` and
-`launcher_id`. `launcher_id` is the SHA-256 of the 44-byte Ed25519
-SubjectPublicKeyInfo, so a grant cannot claim a different signer identity
-than its key. [briev/origin.bv](../../briev/origin.bv) checks numeric bounds,
-UTF-8/hex shape, strict liveness and the exact issued-to-deadline addition.
-The broker requires the complete signed bundle at startup:
+[workspace_trust.py](../../workspace_trust.py) stores enrolled Ed25519
+launcher keys in an owner-only canonical JSON trust store with `active` and
+`revoked` status, including explicit rotation and revocation operations. In
+the production-boundary lab path the broker generates a fresh challenge
+(session ID, 32-byte nonce, client UID and boot-clock window), persists it
+owner-only, and waits for a signed grant. [workspace_session.py](../../workspace_session.py)
+signs that exact challenge with an enrolled key. The broker verifies the
+challenge and grant, consumes the challenge once, and only then binds its
+sockets or derives the Briev scope:
 
 ```sh
 nerfs-broker STATE --client-uid UID \
-    --origin-grant GRANT.json --origin-public-key PUBLIC.pem \
-    --session-nonce NONCE --audit-log AUDIT.jsonl
+    --trust-store TRUST.json --session-id SESSION \
+    --challenge-path CHALLENGE.json --origin-grant GRANT.json \
+    --session-token-file TOKEN --audit-log AUDIT.jsonl
 ```
 
-The broker verifies the signature, launcher key ID, boot-clock window,
-expected session nonce and client UID, then derives the exact scope and
-deadline from the grant; legacy scope flags are rejected in signed mode.
-The grant file is validated as a bounded owner-only JSON file and must not
-be a symlink. Verification happens before the state directory sockets are
-bound. The legacy `--workspace`/`--allow-operation` flags remain for old lab
-smokes and are not a signed-origin path yet. A software key establishes
-access to key material, not a human presence or a specific hardware device.
-The session nonce blocks replay of a grant into another broker session;
-the signature alone does not make an operator device trustworthy.
+`--session-token-file` is mandatory in trust-store mode. The direct
+`--origin-grant`/`--origin-public-key`/`--session-nonce` bundle remains an
+explicit lab fallback and is rejected when mixed with trust-store flags.
+
+[workspace_origin.py](../../workspace_origin.py) implements Ed25519 signing
+and verification through the local OpenSSL executable, with no Python crypto
+dependency. The canonical grant signature covers `version`, `workspace`,
+`operation`, `prefix`, `uses`, `client_uid`, `session_id`, `session_nonce`,
+`issued_ns`, `deadline_ns` and `launcher_id`. `launcher_id` is the SHA-256 of
+the 44-byte Ed25519 SubjectPublicKeyInfo, so a grant cannot claim a different
+signer identity than its key. [briev/origin.bv](../../briev/origin.bv)
+checks numeric bounds, UTF-8/hex shape, strict liveness and exact
+issued-to-deadline arithmetic. Legacy scope flags are rejected in signed
+mode; verification happens before sockets are bound. A software key
+establishes possession of key material, not human presence or a specific
+hardware device.
+
+## Protected read checks and per-connection capability
+
+[briev/access.bv](../../briev/access.bv) owns the read decision for
+`(record, snapshot)`, `(node, list)` and `(node, read)`. The broker rechecks
+the live scope, Briev clock and resource/operation pair when serving each
+read, so expiry or revocation denies later operations even after startup.
+The `read_check` client command returns only `allowed` or `not_found` and
+never released contents. Unscoped legacy lab brokers retain read behavior;
+scoped brokers are default-deny.
+
+[workspace_session_binding.py](../../workspace_session_binding.py) creates
+one random 32-byte session token. `nerfs-session` writes it to an owner-only
+`0600` file for broker startup and passes a sealed memfd to the child through
+the inherited `NERFS_SESSION_TOKEN_FD` descriptor. The broker consumes only
+`{"command":"bind","token":"..."}` before any other client command, compares
+the token in constant time and records binding per Unix connection. The token
+value is excluded from logs, audit records and environment values.
+
+[workspace_audit.py](../../workspace_audit.py) now writes SHA-256
+`previous_hash` and `record_hash` fields and verifies the chain on read.
+Ordinary field edits, reordering, insertion and middle deletion fail closed.
+Because the chain is unkeyed, whole-tail truncation requires an externally
+retained head; that retention mechanism is still an operational gap.
 
 ## Hardened lab session launcher
 
-`nerfs-session` prepares a disposable per-session state tree, signs a live
-origin grant, starts the broker with that signed bundle and launches an
-explicit command as a distinct client UID. The fixed state root must be
-operator-owned mode `0711`; private signing state is `0700`; the client
-workspace and `.tmp` are owned by the client UID with mode `0700`. Without
-`--signing-key` the launcher generates an ephemeral keypair and labels it as
-such; production identity must supply an enrolled key or a hardware-backed
+`nerfs-session` prepares a disposable per-session state tree, waits for the
+broker challenge, signs the grant with the enrolled key, starts the broker
+and launches an explicit command as a distinct client UID. The fixed state
+root must be operator-owned mode `0711`; private signing state is `0700`; the
+client workspace and `.tmp` are owned by the client UID with mode `0700`.
+Without `--trust-store` the launcher uses the explicit ephemeral/direct lab
+fallback; production identity must supply an enrolled key or a hardware-backed
 authenticator. It forwards terminal signals, waits for both sockets with
 ownership checks, stops the broker with bounded escalation and removes only
 disposable state.
@@ -207,15 +237,21 @@ disposable state.
 [workspace_isolation.py](../../workspace_isolation.py) composes `prlimit`
 limits (64 files, 64 processes, 16 MiB file size, no core dumps), `setpriv`
 UID/GID drop with cleared groups, `no_new_privs` and parent-death SIGKILL,
-then an environment allowlist. Optional bubblewrap mode unshares user, IPC,
-PID and UTS namespaces, mounts a read-only runtime view, binds the workspace
-read-write at `/workspace`, and exposes the broker state directory read-only.
-With `--network isolated` it also unshares the network namespace; the default
-`shared` mode uses `--share-net` for lab usability. Optional Landlock is
-implemented through util-linux `setpriv` filesystem rules in `setpriv` mode;
-combining it with bubblewrap fails explicitly because Landlock would block
-bubblewrap's user-namespace setup. Seccomp, WSL facade isolation, a Wine
-boundary, device-bound identity and an independent display are not part of
-this lab layer. Kernel observations in the unit tests cover bubblewrap
-hiding host home and scrubbing `LD_PRELOAD`, and Landlock permitting the
-workspace while denying a sibling path.
+then an environment allowlist. Bubblewrap mode unshares user, IPC, PID and
+UTS namespaces, mounts a read-only runtime view, binds the workspace
+read-write at `/workspace`, exposes broker state and the seccomp filter
+read-only, and optionally isolates networking. Landlock can now be applied
+inside bubblewrap through an inner `setpriv` after namespace setup; setpriv
+mode applies it directly.
+
+[workspace_seccomp.py](../../workspace_seccomp.py) generates a classic-BPF
+filter enabled by default for `nerfs-session`. It rejects foreign ABIs and
+x32 aliases, denies ptrace/process-memory, mount APIs, module/kexec/reboot,
+key/BPF/perf/userfaultfd, handle APIs, io_uring and namespace creation while
+allowing ordinary process/thread creation and returning `ENOSYS` from
+`clone3` for libc fallback. `--no-seccomp` is an explicit diagnostic opt-out.
+The unit suite observes real seccomp, bubblewrap and Landlock enforcement; the
+VM smoke exercises distinct-UID execution, inherited token binding, seccomp
+denial, challenge origin, audit chaining and replay rejection. WSL/Wine
+facade isolation, hardware-bound identity, a trusted display and independent
+recovery remain outside this lab layer.

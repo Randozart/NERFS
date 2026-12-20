@@ -29,26 +29,35 @@ CLOCK_BOOTTIME readings, JSON adaptation and SQLite transactions. The
 numeric boundary contracts are verified; string scans and stateful C ABI
 exports are exercised through the compiled-library and VM tests.
 
-Four companion Briev policy modules are now built alongside it:
+Five companion Briev policy modules are now built alongside it:
 [briev/scope.bv](../../briev/scope.bv) owns the launcher-assigned workspace
 and operation scope, use budget and strict deadline;
 [briev/nodes.bv](../../briev/nodes.bv) owns multi-node name/payload rules,
 canonical request keys, replay decisions and generation transitions;
 [briev/audit.bv](../../briev/audit.bv) owns the audit vocabulary and strict
-UTF-8 field validation; and [briev/origin.bv](../../briev/origin.bv) owns
+UTF-8 field validation; [briev/origin.bv](../../briev/origin.bv) owns
 signed-origin field bounds, fixed-width hex and strict deadline/liveness
-checks. The Python hosts continue to own Unix sockets, SQLite transactions,
-OpenSSL Ed25519 operations, clocks and the FUSE interface.
+checks; and [briev/access.bv](../../briev/access.bv) owns the live protected-read
+decision for record snapshots and node list/read. The Python hosts continue
+to own Unix sockets, SQLite transactions, OpenSSL Ed25519 operations, clocks,
+session capability binding and the FUSE interface.
 
 [workspace_broker.py](../../workspace_broker.py) now routes multi-node
 proposals and commits through the same one-shot approval state machine, and
 `nerfs-nodes-mount` presents the brokered node namespace as a flat directory
 of files. [workspace_origin.py](../../workspace_origin.py) signs and verifies
-launcher origin grants with OpenSSL Ed25519. [workspace_isolation.py](../../workspace_isolation.py)
-and [workspace_session.py](../../workspace_session.py) provide a lab session
-launcher with scrubbed environments, resource limits, distinct-UID execution,
-optional namespaces and Landlock. None of these is a production identity or
-WSL/Wine boundary; see [security.md](security.md).
+launcher origin grants with OpenSSL Ed25519;
+[workspace_trust.py](../../workspace_trust.py) owns enrolled key rotation,
+revocation and broker challenges; [workspace_access.py](../../workspace_access.py)
+binds protected reads to the compiled Briev decision;
+[workspace_session_binding.py](../../workspace_session_binding.py) passes a
+per-session bearer capability through an inherited memfd; and
+[workspace_seccomp.py](../../workspace_seccomp.py) generates classic-BPF
+filters. [workspace_isolation.py](../../workspace_isolation.py) and
+[workspace_session.py](../../workspace_session.py) compose scrubbed
+environments, resource limits, distinct-UID execution, seccomp, namespaces
+and Landlock. None of these is a production identity or WSL/Wine boundary;
+see [security.md](security.md).
 
 ### Filesystem milestones
 
@@ -62,8 +71,9 @@ WSL/Wine boundary; see [security.md](security.md).
 | [Persistent storage](writes.md) | Verify a fixed synthetic record replacement through commit, cancellation and lost-reply recovery. |
 | Scoped broker authorization | Verify launcher-assigned workspace/operation scope, use exhaustion, expiry, audit records and fail-closed operator inspection in a separate-UID run and disposable VM. |
 | Multi-node synthetic store | Verify create, replace, append, truncate, rename and delete with per-node generations, durable receipts, `nerfs-nodes`, broker approval and `nerfs-nodes-mount`. |
-| Signed launcher origin | Verify Ed25519 scope/deadline/nonce/client-UID grants, replay rejection and origin metadata in audit and inspection. |
-| Isolated lab launcher | Verify scrubbed environment, distinct UID/GID, no_new_privs, rlimits and optional bubblewrap/Landlock in disposable tests; no claim of WSL, hardware identity, trusted display or independent recovery. |
+| Signed launcher origin | Verify challenge-bound Ed25519 grants against an enrolled trust store, one-time challenge consumption, audit hash chaining and replay rejection in inspection, tests and the VM. |
+| Protected reads and session binding | Recheck live Briev read authority at brokerage and on held FUSE handles; bind each client connection to an inherited session capability and fail closed on expiry, revocation, rename or unlink. |
+| Isolated lab launcher | Verify scrubbed environment, distinct UID/GID, no_new_privs, rlimits, default seccomp and composable bubblewrap/Landlock in disposable tests; no claim of WSL, hardware identity, trusted display or independent recovery. |
 
 One Python process reads lines, updates a session and prints strings. The labels L0, L1 and L2 describe rooms in that process. The only separation between rooms is the program's control flow.
 
@@ -140,4 +150,4 @@ These are candidate responsibilities. The [first Briev trace](../../briev/README
 
 ## Decision history
 
-The [initial lab](../plans/2026-12-19-122209-absinthe.md) introduced WSL entry and leases. The [fairy change](../plans/2026-12-19-123755-green-fairy.md) moved the mash to key pickup and the lease to passage. The [architecture plan](../plans/2026-12-19-125831-architecture.md) records the rationale for separating those lab events from future authorization. The [multi-node signed isolation plan](../plans/2026-12-19-233815-multi-node-signed-isolation.md) records the broker routing, signed origin and launcher-hardening increment.
+The [initial lab](../plans/2026-12-19-122209-absinthe.md) introduced WSL entry and leases. The [fairy change](../plans/2026-12-19-123755-green-fairy.md) moved the mash to key pickup and the lease to passage. The [architecture plan](../plans/2026-12-19-125831-architecture.md) records the rationale for separating those lab events from future authorization. The [multi-node signed isolation plan](../plans/2026-12-19-233815-multi-node-signed-isolation.md) records the broker routing, signed origin and launcher-hardening increment. The [session-read-origin-isolation plan](../plans/2026-12-20-084059-session-read-origin-isolation.md) records protected-read revalidation, challenge-bound trust enrollment, audit chaining and seccomp/Landlock composition.

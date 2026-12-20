@@ -3,6 +3,7 @@
 """Broker synthetic record operations using Briev-owned authorization state."""
 
 import argparse
+import hmac
 import json
 import os
 import select
@@ -17,9 +18,11 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
+import workspace_access as access
 import workspace_nodes_rpc as nodes_rpc
 import workspace_policy as policy
 import workspace_scope as scope
+import workspace_trust as trust
 from workspace_nodes import GenerationConflict as NodeGenerationConflict
 from workspace_nodes import Storage
 from workspace_record import (
@@ -29,6 +32,7 @@ from workspace_record import (
     replace,
     snapshot,
 )
+from workspace_session_binding import load_token_file, validate_token
 
 PACKET_LIMIT = 16384
 DISCONNECTED = select.POLLRDHUP | select.POLLHUP | select.POLLERR
@@ -137,11 +141,20 @@ class PeerRegistry:
         return policy.ws_disconnect(connection_id)
 
 
+def take_broker_options(options):
+    """Extract supported broker plumbing options and reject unknown keywords."""
+    unknown = set(options) - {"origin", "session_token"}
+    if unknown:
+        raise TypeError(f"unsupported broker options: {', '.join(sorted(unknown))}")
+    return options.get("origin"), options.get("session_token")
+
+
 class Broker:
     """Adapt Unix peers and SQLite to the compiled Briev authorization policy."""
 
-    def __init__(self, database, scope_config=None, audit=None, origin=None):
-        """Start with no pending request or grant, regardless of past receipts."""
+    def __init__(self, database, scope_config=None, audit=None, **options):
+        """Start with no pending request or grant; accept origin/session keywords."""
+        origin, session_token = take_broker_options(options)
         self.database = database
         self.nodes = Storage(database)
         self.peers = PeerRegistry()
@@ -149,6 +162,10 @@ class Broker:
         self.workspace = None if scope_config is None else scope_config.workspace
         self.audit = audit
         self.origin = origin
+        self.session_token = (
+            None if session_token is None else validate_token(session_token)
+        )
+        self.bound_connections = set()
         self.pending_node = None
         self.active_scope_operation_hex = None
         policy.ws_reset()
@@ -168,6 +185,8 @@ class Broker:
 
     def disconnect(self, conn):
         """Withdraw authority bound to a connection when its endpoint closes."""
+        connection_id = self.peers.conn_id(conn)
+        self.bound_connections.discard(connection_id)
         if self.peers.disconnect(conn) == 1:
             write_audit(self, "disconnect", "recorded", now_ns(),
                         {"reason": "disconnected"})
@@ -518,6 +537,70 @@ def scope_config_from_args(args):
     )
 
 
+def trust_mode_requested(args):
+    """Report whether any broker-issued challenge option was supplied."""
+    return any(
+        getattr(args, name, None) is not None
+        for name in ("trust_store", "session_id", "challenge_path")
+    )
+
+
+def wait_for_origin_grant(grant_path, deadline_ns, *, clock=now_ns, sleep=time.sleep):
+    """Wait for one challenge-bound signed grant before any listener is bound."""
+    from workspace_origin import load_signed_grant
+
+    path = Path(grant_path)
+    while True:
+        if os.path.lexists(path):
+            return load_signed_grant(path)
+        if clock() >= deadline_ns:
+            raise ValueError("origin challenge expired before signed grant arrived")
+        sleep(0.01)
+
+
+def discard_challenge_quietly(path):
+    """Remove one unsuccessful challenge without masking its primary failure."""
+    try:
+        trust.discard_challenge(path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def challenge_scope_from_args(args):
+    """Issue, receive, verify and consume one broker challenge before serving."""
+    required = (
+        getattr(args, "trust_store", None),
+        getattr(args, "session_id", None),
+        getattr(args, "challenge_path", None),
+        getattr(args, "origin_grant", None),
+    )
+    if any(value is None for value in required):
+        raise ValueError(
+            "trust store, session id, challenge path and origin grant are required together"
+        )
+    if (
+        getattr(args, "origin_public_key", None) is not None
+        or getattr(args, "session_nonce", None) is not None
+    ):
+        raise ValueError("challenge mode does not accept a launcher public key or nonce")
+    reject_legacy_origin_flags(args)
+    challenge = trust.new_challenge(args.session_id, args.client_uid, now_ns())
+    trust.save_challenge(challenge, args.challenge_path)
+    try:
+        record = wait_for_origin_grant(args.origin_grant, challenge.expires_ns)
+        verified_now = now_ns()
+        grant = trust.verify_grant_for_challenge(
+            record, args.trust_store, challenge, verified_now,
+        )
+        trust.consume_challenge(args.challenge_path, challenge)
+    finally:
+        discard_challenge_quietly(args.challenge_path)
+    return (
+        scope_from_verified_grant(grant, verified_now),
+        origin_metadata(grant),
+    )
+
+
 def require_origin_bundle(args):
     """Require the complete signed-origin option bundle."""
     bundle = (
@@ -575,7 +658,9 @@ def origin_metadata(grant):
 
 
 def origin_scope_from_args(args):
-    """Verify a signed origin grant and derive the exact broker scope from it."""
+    """Verify a direct or challenge-issued signed origin grant."""
+    if trust_mode_requested(args):
+        return challenge_scope_from_args(args)
     require_origin_bundle(args)
     reject_legacy_origin_flags(args)
     now = now_ns()
@@ -584,7 +669,9 @@ def origin_scope_from_args(args):
 
 
 def resolve_scope(args):
-    """Choose either a verified signed origin grant or the legacy CLI scope."""
+    """Choose challenge, direct signed-origin or legacy CLI scope."""
+    if trust_mode_requested(args):
+        return origin_scope_from_args(args)
     origin_flags = (
         getattr(args, "origin_grant", None) is not None
         or getattr(args, "origin_public_key", None) is not None
@@ -663,31 +750,162 @@ def dispatch(broker, conn, role, packet):
     return result
 
 
+RECORD_SNAPSHOT = (access.RESOURCE_RECORD, access.OP_SNAPSHOT)
+NODE_LIST = (access.RESOURCE_NODE, access.OP_LIST)
+NODE_READ = (access.RESOURCE_NODE, access.OP_READ)
+READ_PAIRS = {
+    ("record", "snapshot"): RECORD_SNAPSHOT,
+    ("node", "list"): NODE_LIST,
+    ("node", "read"): NODE_READ,
+}
+
+
+def authorize_read(broker, pair, now):
+    """Require a live Briev read decision whenever a launcher scope exists."""
+    if broker.scope_config is None:
+        return
+    active = 1 if scope.active() else 0
+    if not access.read_ok(1, active, now, scope.deadline(), pair):
+        raise PermissionError("read outside live workspace scope")
+
+
+def bind_client(broker, conn, msg, now):
+    """Bind one client connection to the launched session capability."""
+    if broker.session_token is None:
+        raise ValueError("session binding is unavailable")
+    if not isinstance(msg, dict) or set(msg) != {"command", "token"}:
+        raise ValueError("bind requires exactly command and token")
+    token = validate_token(msg["token"])
+    if not hmac.compare_digest(token, broker.session_token):
+        raise PermissionError("invalid session capability")
+    connection_id = broker.peers.conn_id(conn)
+    if connection_id == 0:
+        raise PermissionError("connection is not attached")
+    broker.bound_connections.add(connection_id)
+    return {"bound": True}
+
+
+def parse_read_check(msg):
+    """Validate one read-check envelope and return its policy pair and operation."""
+    if not isinstance(msg, dict):
+        raise TypeError("read check must be an object")
+    resource = msg.get("resource")
+    operation = msg.get("operation")
+    if not isinstance(resource, str) or not isinstance(operation, str):
+        raise TypeError("read resource and operation must be strings")
+    pair = READ_PAIRS.get((resource, operation))
+    if pair is None:
+        raise ValueError("invalid read resource or operation")
+    required = {"command", "resource", "operation"}
+    if operation == "read":
+        required.add("name")
+    if set(msg) != required:
+        raise ValueError("read check has missing or unknown fields")
+    return pair, operation
+
+
+def read_target_exists(broker, msg, operation):
+    """Report allowance and node existence without returning resource contents."""
+    if operation != "read":
+        return {"allowed": True}
+    name = msg["name"]
+    if not isinstance(name, str):
+        raise TypeError("read name must be a string")
+    if broker.nodes.snapshot(name) is None:
+        return {"error": "not_found"}
+    return {"allowed": True}
+
+
+def read_check(broker, msg, now):
+    """Authorize one read without returning resource contents."""
+    pair, operation = parse_read_check(msg)
+    authorize_read(broker, pair, now)
+    return read_target_exists(broker, msg, operation)
+
+
+def require_bound_client(broker, conn):
+    """Require a matching capability on every scoped client connection."""
+    if broker.session_token is None:
+        return
+    if broker.peers.conn_id(conn) not in broker.bound_connections:
+        raise PermissionError("session capability required")
+
+
+def command_snapshot(broker, conn, msg, now):
+    """Serve an authorized committed record snapshot."""
+    authorize_read(broker, RECORD_SNAPSHOT, now)
+    return broker.read_snapshot()
+
+
+def command_read_check(broker, conn, msg, now):
+    """Answer one content-free, live read-authorization query."""
+    return read_check(broker, msg, now)
+
+
+def command_node_snapshot(broker, conn, msg, now):
+    """Serve one authorized node snapshot or a missing-node error."""
+    authorize_read(broker, NODE_READ, now)
+    try:
+        return nodes_rpc.snapshot_message(broker.nodes, msg)
+    except LookupError:
+        return {"error": "not_found"}
+
+
+def command_node_list(broker, conn, msg, now):
+    """Serve the authorized lightweight node listing."""
+    authorize_read(broker, NODE_LIST, now)
+    return nodes_rpc.list_message(broker.nodes)
+
+
+def command_propose(broker, conn, msg, now):
+    """Submit one record proposal for operator approval."""
+    return broker.propose(conn, msg, now)
+
+
+def command_status(broker, conn, msg, now):
+    """Report one record proposal's approval state."""
+    return broker.status(conn, msg, now)
+
+
+def command_commit(broker, conn, msg, now):
+    """Commit one exact approved record proposal."""
+    return broker.commit(conn, msg, now)
+
+
+def command_node_propose(broker, conn, msg, now):
+    """Submit one node mutation proposal for operator approval."""
+    return node_propose(broker, conn, msg, now)
+
+
+def command_node_commit(broker, conn, msg, now):
+    """Commit one exact approved node mutation proposal."""
+    return node_commit(broker, conn, msg, now)
+
+
+CLIENT_COMMANDS = {
+    "snapshot": command_snapshot,
+    "read_check": command_read_check,
+    "node_snapshot": command_node_snapshot,
+    "node_list": command_node_list,
+    "propose": command_propose,
+    "status": command_status,
+    "commit": command_commit,
+    "node_propose": command_node_propose,
+    "node_status": command_status,
+    "node_commit": command_node_commit,
+}
+
+
 def client_command(broker, conn, msg, now):
-    """Route fixed synthetic record commands for the dedicated workspace UID."""
+    """Route fixed synthetic commands for the dedicated workspace UID."""
     command = msg["command"]
-    if command == "snapshot":
-        return broker.read_snapshot()
-    if command == "propose":
-        return broker.propose(conn, msg, now)
-    if command == "status":
-        return broker.status(conn, msg, now)
-    if command == "commit":
-        return broker.commit(conn, msg, now)
-    if command == "node_snapshot":
-        try:
-            return nodes_rpc.snapshot_message(broker.nodes, msg)
-        except LookupError:
-            return {"error": "not_found"}
-    if command == "node_list":
-        return nodes_rpc.list_message(broker.nodes)
-    if command == "node_propose":
-        return node_propose(broker, conn, msg, now)
-    if command == "node_status":
-        return broker.status(conn, msg, now)
-    if command == "node_commit":
-        return node_commit(broker, conn, msg, now)
-    return {"error": "denied"}
+    if command == "bind":
+        return bind_client(broker, conn, msg, now)
+    require_bound_client(broker, conn)
+    handler = CLIENT_COMMANDS.get(command)
+    if handler is None:
+        return {"error": "denied"}
+    return handler(broker, conn, msg, now)
 
 
 def listener(stack, selector, directory, role, uid):
@@ -759,8 +977,9 @@ def process_ready(selector, broker):
             accept_peer(selector, broker, key.fileobj, role, uid)
 
 
-def serve(directory, client_uid, scope_config=None, audit_path=None, origin=None):
-    """Run one broker under the local operator account."""
+def serve(directory, client_uid, scope_config=None, audit_path=None, **options):
+    """Run one broker under the local operator account; accept origin/session kwargs."""
+    origin, session_token = take_broker_options(options)
     database = state_database(directory, client_uid)
     audit = None
     if audit_path is not None:
@@ -772,7 +991,9 @@ def serve(directory, client_uid, scope_config=None, audit_path=None, origin=None
         listener(stack, selector, directory, "operator", owner)
         listener(stack, selector, directory, "client", client_uid)
         initialize(database)
-        broker = Broker(database, scope_config, audit, origin)
+        broker = Broker(
+            database, scope_config, audit, origin=origin, session_token=session_token
+        )
         while True:
             process_ready(selector, broker)
 
@@ -790,8 +1011,8 @@ def operator_console(directory):
             print(json.dumps(json.loads(conn.recv(PACKET_LIMIT)), ensure_ascii=True))
 
 
-def main():
-    """Launch the broker against an explicitly selected local state directory."""
+def broker_arguments():
+    """Build and parse the broker command-line options without side effects."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -805,19 +1026,57 @@ def main():
     parser.add_argument("--origin-grant", type=Path)
     parser.add_argument("--origin-public-key", type=Path)
     parser.add_argument("--session-nonce")
+    parser.add_argument("--trust-store", type=Path)
+    parser.add_argument("--session-id")
+    parser.add_argument("--challenge-path", type=Path)
+    parser.add_argument("--session-token-file", type=Path)
     parser.add_argument("--audit-log", type=Path)
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def reject_operator_broker_options(args):
+    """Reject broker-only launch options when starting the operator console."""
+    if any((
+        args.origin_grant is not None,
+        args.origin_public_key is not None,
+        args.session_nonce is not None,
+        getattr(args, "trust_store", None) is not None,
+        getattr(args, "session_id", None) is not None,
+        getattr(args, "challenge_path", None) is not None,
+        args.session_token_file is not None,
+    )):
+        raise ValueError("origin and session options belong to the broker role")
+
+
+def launch_broker(args, directory):
+    """Resolve scope, origin and session capability, then run the broker."""
+    if (
+        getattr(args, "trust_store", None) is not None
+        and getattr(args, "session_token_file", None) is None
+    ):
+        raise ValueError("trust-store sessions require --session-token-file")
+    session_token = (
+        None if getattr(args, "session_token_file", None) is None
+        else load_token_file(args.session_token_file)
+    )
+    scope_config, origin = resolve_scope(args)
+    serve(
+        directory, args.client_uid, scope_config, args.audit_log,
+        origin=origin, session_token=session_token,
+    )
+
+
+def main():
+    """Launch the broker against an explicitly selected local state directory."""
+    args = broker_arguments()
     signal.signal(signal.SIGINT, stop_on_interrupt)
     try:
         directory = args.directory.resolve(strict=True)
         if args.operator:
-            if (args.origin_grant is not None or args.origin_public_key is not None
-                    or args.session_nonce is not None):
-                raise ValueError("origin grant options belong to the broker role")
+            reject_operator_broker_options(args)
             operator_console(directory)
         else:
-            scope_config, origin = resolve_scope(args)
-            serve(directory, args.client_uid, scope_config, args.audit_log, origin)
+            launch_broker(args, directory)
     except (EOFError, KeyboardInterrupt):
         # A second interrupt during interpreter shutdown must not turn a
         # clean stop into a failed process exit.

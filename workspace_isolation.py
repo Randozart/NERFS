@@ -10,6 +10,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import workspace_seccomp as seccomp
+
 DEFAULT_PATH = "/usr/bin:/bin"
 TRUSTED_TOOL_PATH = "/usr/local/bin:/usr/bin:/bin"
 MAX_LINUX_ID = 2**32 - 2
@@ -20,6 +22,8 @@ SAFE_LOCALE = re.compile(
 )
 SAFE_TERM = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 SAFE_USER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+SAFE_EXTRA_ENV = re.compile(r"^NERFS_[A-Z0-9_]{1,63}$")
+MAX_EXTRA_ENV_VALUE = 1024
 WORKSPACE_RIGHTS = (
     "read-file,read-dir,write-file,remove-file,remove-dir,make-reg,make-dir,"
     "make-sock,make-sym,make-fifo,truncate,refer,execute"
@@ -58,6 +62,8 @@ DEFAULT_PLAN_OPTIONS = {
     "limits": None,
     "tool_paths": None,
     "read_only_paths": (),
+    "seccomp_filter": None,
+    "extra_environment": None,
     "user": "workspace",
 }
 
@@ -102,6 +108,8 @@ class _PlanOptions:
     limits: IsolationLimits
     tool_paths: Mapping | None
     read_only_paths: tuple[Path, ...]
+    seccomp_filter: Path | None
+    extra_environment: Mapping
     user: str
 
 
@@ -290,21 +298,27 @@ def _resolve_tool(name, tool_paths=None):
     return _checked_tool(_path_text(candidate, name), name)
 
 
-def _setpriv_has_landlock(setpriv_path):
-    """Check that the installed util-linux setpriv advertises Landlock options."""
+def _setpriv_has_option(setpriv_path, option):
+    """Report whether setpriv's help advertises one required option."""
     try:
         result = subprocess.run(
             [setpriv_path, "--help"], capture_output=True, timeout=5, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return result.returncode == 0 and b"--landlock-access" in result.stdout
+    return result.returncode == 0 and option in result.stdout
 
 
-def _append_landlock_rule(arguments, rights, path):
-    """Append one path-beneath rule for an existing controlled path."""
-    if os.path.lexists(path):
-        arguments.extend(("--landlock-rule", f"path-beneath:{rights}:{path}"))
+def _setpriv_has_landlock(setpriv_path):
+    """Check that the installed util-linux setpriv advertises Landlock options."""
+    return _setpriv_has_option(setpriv_path, b"--landlock-access")
+
+
+def _append_landlock_rule(arguments, rights, path, require_exists=True):
+    """Append one path-beneath rule, optionally skipping absent host paths."""
+    if require_exists and not os.path.lexists(path):
+        return
+    arguments.extend(("--landlock-rule", f"path-beneath:{rights}:{path}"))
 
 
 def _append_landlock_rules(arguments, rights, paths):
@@ -320,25 +334,44 @@ def _append_landlock_read_only(arguments, read_only_paths):
         _append_landlock_rule(arguments, rights, str(path))
 
 
-def _append_landlock_runtime(arguments):
+BWRAP_VISIBLE_ROOTS = (
+    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev",
+)
+
+
+def _visible_inside_bwrap(path):
+    """Reject host symlinks whose resolved target is not bound into bubblewrap."""
+    if not os.path.islink(path):
+        return True
+    target = os.path.realpath(path)
+    return any(target == root or target.startswith(root + "/")
+               for root in BWRAP_VISIBLE_ROOTS)
+
+
+def _append_landlock_runtime(arguments, mapped_workspace=False):
     """Allow only runtime binaries, libraries, selected config and devices."""
     _append_landlock_rules(arguments, RUNTIME_DIR_RIGHTS, RUNTIME_LANDLOCK_DIRS)
     _append_landlock_rules(arguments, READ_ONLY_DIR_RIGHTS, RUNTIME_READ_ONLY_DIRS)
-    _append_landlock_rules(arguments, "read-file", RUNTIME_READ_FILES)
+    files = RUNTIME_READ_FILES
+    if mapped_workspace:
+        files = tuple(path for path in files if _visible_inside_bwrap(path))
+    _append_landlock_rules(arguments, "read-file", files)
     _append_landlock_rules(arguments, "read-file", DEVICE_FILES)
     _append_landlock_rules(arguments, "write-file", DEVICE_FILES)
     _append_landlock_rule(arguments, READ_ONLY_DIR_RIGHTS, "/proc")
 
 
-def _landlock_arguments(work_dir, tmp_dir, read_only_paths, setpriv_path):
-    """Build a filesystem allowlist for util-linux setpriv's Landlock mode."""
+def _landlock_arguments(work_dir, tmp_dir, read_only_paths, setpriv_path,
+                        mapped_workspace=False):
+    """Build a Landlock allowlist for host or mapped bubblewrap paths."""
     if not _setpriv_has_landlock(setpriv_path):
         raise RuntimeError("setpriv does not advertise required Landlock options")
     arguments = ["--landlock-access", "fs"]
-    _append_landlock_runtime(arguments)
-    _append_landlock_rule(arguments, WORKSPACE_RIGHTS, str(work_dir))
+    _append_landlock_runtime(arguments, mapped_workspace=mapped_workspace)
+    exists = not mapped_workspace
+    _append_landlock_rule(arguments, WORKSPACE_RIGHTS, str(work_dir), exists)
     if not tmp_dir.is_relative_to(work_dir):
-        _append_landlock_rule(arguments, WORKSPACE_RIGHTS, str(tmp_dir))
+        _append_landlock_rule(arguments, WORKSPACE_RIGHTS, str(tmp_dir), exists)
     _append_landlock_read_only(arguments, read_only_paths)
     return arguments
 
@@ -456,14 +489,11 @@ def _validate_sandbox_network(sandbox, network):
 
 
 def _validate_landlock_combination(landlock, sandbox):
-    """Permit Landlock only with setpriv; bubblewrap already owns filesystem view."""
+    """Validate the Landlock flag before composing it with either sandbox."""
     if type(landlock) is not bool:
         raise TypeError("landlock must be a bool")
-    if landlock and sandbox != "setpriv":
-        raise RuntimeError(
-            "landlock is supported with sandbox='setpriv'; bwrap already supplies "
-            "filesystem allowlisting"
-        )
+    if sandbox not in {"setpriv", "bwrap"}:
+        raise ValueError("sandbox must be 'bwrap' or 'setpriv'")
 
 
 def _plan_layout(sandbox, network, landlock):
@@ -496,6 +526,53 @@ def _plan_environment(value):
     return environment
 
 
+def _valid_extra_environment_key(key):
+    """Report whether one launcher-owned environment name is bounded NERFS_*."""
+    return isinstance(key, str) and SAFE_EXTRA_ENV.fullmatch(key) is not None
+
+
+def _valid_extra_environment_value(value):
+    """Report whether one pass-through value is printable and length-bounded."""
+    if not isinstance(value, str) or len(value) > MAX_EXTRA_ENV_VALUE:
+        return False
+    return not any(
+        ord(character) < 32 or ord(character) == 127 for character in value
+    )
+
+
+def _extra_environment_item(key, value):
+    """Validate and return one NERFS_* key/value pair."""
+    if not _valid_extra_environment_key(key):
+        raise ValueError("extra_environment keys must be NERFS_* names")
+    if not _valid_extra_environment_value(value):
+        raise ValueError("extra_environment values must be bounded printable strings")
+    return key, value
+
+
+def _plan_extra_environment(value):
+    """Validate the small trusted NERFS_* environment pass-through."""
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise TypeError("extra_environment must be a mapping")
+    checked = dict(
+        _extra_environment_item(key, item) for key, item in value.items()
+    )
+    return dict(sorted(checked.items()))
+
+
+def _plan_seccomp_filter(value):
+    """Validate one optional classic-BPF filter file before building a plan."""
+    return None if value is None else seccomp.require_filter_file(value)
+
+
+def _merge_extra_environment(environment, extra):
+    """Add validated launcher-owned variables to the scrubbed environment."""
+    merged = dict(environment)
+    merged.update(extra)
+    return dict(sorted(merged.items()))
+
+
 def _parse_plan_options(settings, client_uid, client_gid):
     """Normalize optional launch-plan keywords and bind validated identities."""
     unknown = set(settings) - set(DEFAULT_PLAN_OPTIONS)
@@ -514,6 +591,8 @@ def _parse_plan_options(settings, client_uid, client_gid):
         limits=_plan_limits(values["limits"]),
         tool_paths=_plan_tool_paths(values["tool_paths"]),
         read_only_paths=_read_only_paths(values["read_only_paths"]),
+        seccomp_filter=_plan_seccomp_filter(values["seccomp_filter"]),
+        extra_environment=_plan_extra_environment(values["extra_environment"]),
         user=values["user"],
     )
 
@@ -541,25 +620,57 @@ def _resolve_plan_tools(options):
     return tools
 
 
+def _bwrap_inner_command(argv, options, tools, inner_tmp):
+    """Add Landlock and/or seccomp inside bubblewrap after namespace setup."""
+    if not options.landlock and options.seccomp_filter is None:
+        return list(argv)
+    security = []
+    if options.landlock:
+        security.extend(_landlock_arguments(
+            Path("/workspace"), inner_tmp, options.read_only_paths,
+            tools["setpriv"], mapped_workspace=True,
+        ))
+    if options.seccomp_filter is not None:
+        security.extend(("--seccomp-filter", str(options.seccomp_filter)))
+    return [tools["setpriv"], "--no-new-privs", *security, "--", *argv]
+
+
 def _plan_environment_and_prefix(argv, paths, options, tools):
     """Prepare scrubbed environment and the selected sandbox command prefix."""
     work, home, tmp_path = paths
     if options.sandbox == "bwrap":
         inner_home = _inside_workspace(home, work, "home")
         inner_tmp = _inside_workspace(tmp_path, work, "tmp_dir")
-        environment = scrub_environment(
-            options.environment, home=inner_home, tmp=inner_tmp, user=options.user,
+        environment = _merge_extra_environment(
+            scrub_environment(
+                options.environment, home=inner_home, tmp=inner_tmp, user=options.user,
+            ),
+            options.extra_environment,
         )
-        prefix = _bubblewrap_arguments(tools["bwrap"], argv, environment, work, options)
+        command = _bwrap_inner_command(argv, options, tools, inner_tmp)
+        prefix = _bubblewrap_arguments(tools["bwrap"], command, environment, work, options)
         return environment, prefix
-    environment = scrub_environment(
-        options.environment, home=home, tmp=tmp_path, user=options.user,
+    environment = _merge_extra_environment(
+        scrub_environment(
+            options.environment, home=home, tmp=tmp_path, user=options.user,
+        ),
+        options.extra_environment,
     )
     return environment, list(argv)
 
 
+def _setting_extra_reads(filter_path, read_only_paths):
+    """Allow an otherwise-outside seccomp filter to be opened under Landlock."""
+    if filter_path is None:
+        return ()
+    if any(filter_path == path or filter_path.is_relative_to(path)
+           for path in read_only_paths):
+        return ()
+    return (filter_path,)
+
+
 def _identity_arguments(options, tools, work, tmp_path):
-    """Build prlimit and setpriv wrappers, adding Landlock only when requested."""
+    """Build outer prlimit/setpriv wrappers; inner layers wait for bubblewrap."""
     identity = [
         tools["setpriv"],
         f"--reuid={options.identity[0]}",
@@ -568,10 +679,16 @@ def _identity_arguments(options, tools, work, tmp_path):
         "--no-new-privs",
         "--pdeathsig=kill",
     ]
-    if options.landlock:
-        identity.extend(
-            _landlock_arguments(work, tmp_path, options.read_only_paths, tools["setpriv"])
-        )
+    if options.sandbox == "setpriv" and options.landlock:
+        identity.extend(_landlock_arguments(
+            work, tmp_path, options.read_only_paths, tools["setpriv"]
+        ))
+        for path in _setting_extra_reads(options.seccomp_filter, options.read_only_paths):
+            _append_landlock_rule(
+                identity, "read-file", str(path), require_exists=False
+            )
+    if options.sandbox == "setpriv" and options.seccomp_filter is not None:
+        identity.extend(("--seccomp-filter", str(options.seccomp_filter)))
     return [tools["prlimit"], *rlimit_arguments(options.limits), "--", *identity]
 
 
@@ -598,6 +715,8 @@ def _plan_mechanisms(options):
         "filesystem": "bwrap-allowlist" if options.sandbox == "bwrap" else "host(shared)",
         "bwrap_namespaces": namespaces,
         "landlock": "setpriv-fs-allowlist" if options.landlock else "not_requested",
+        "seccomp": "setpriv-filter" if options.seccomp_filter else "not_requested",
+        "extra_environment_keys": sorted(options.extra_environment),
         "enforcement_verified": False,
     }
 
@@ -612,12 +731,27 @@ def _required_plan_settings(settings):
     return tuple(values.pop(name) for name in required), values
 
 
+def _require_bwrap_filter_visible(options):
+    """Require the filter to live under a read-only bind inside bubblewrap."""
+    if options.sandbox != "bwrap" or options.seccomp_filter is None:
+        return
+    visible = any(
+        options.seccomp_filter == path
+        or options.seccomp_filter.is_relative_to(path)
+        for path in options.read_only_paths
+    )
+    if not visible:
+        raise ValueError(
+            "seccomp_filter must be inside read_only_paths for bubblewrap"
+        )
+
+
 def build_launch_plan(command, **settings):
     """Construct a fail-closed command, environment and audit summary.
 
     Required keywords are client_uid, client_gid, work_dir, home and tmp_dir.
     Optional keywords are environment, sandbox, network, landlock, limits,
-    tool_paths, read_only_paths and user.
+    tool_paths, read_only_paths, seccomp_filter, extra_environment and user.
     """
     (client_uid, client_gid, work_dir, home, tmp_dir), extras = (
         _required_plan_settings(settings)
@@ -626,6 +760,7 @@ def build_launch_plan(command, **settings):
     argv = validate_command(command)
     options = _parse_plan_options(extras, client_uid, client_gid)
     work, home_path, tmp_path = _validated_workspace_paths(work_dir, home, tmp_dir)
+    _require_bwrap_filter_visible(options)
     tools = _resolve_plan_tools(options)
     environment, prefix = _plan_environment_and_prefix(
         argv, (work, home_path, tmp_path), options, tools,
@@ -652,6 +787,7 @@ def detect_tools(tool_paths=None):
         detail = {"available": True, "path": path}
         if name == "setpriv":
             detail["landlock_options"] = _setpriv_has_landlock(path)
+            detail["seccomp_options"] = _setpriv_has_option(path, b"--seccomp-filter")
         try:
             result = subprocess.run(
                 [path, "--version"], capture_output=True, text=True, timeout=5, check=False,

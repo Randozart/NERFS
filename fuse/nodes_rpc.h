@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <json-c/json.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
@@ -41,7 +43,11 @@ struct node_list {
     struct node_summary *items;
 };
 
-// Connect to the broker client socket with bounded socket I/O.
+static inline int nodes_exchange(int fd, struct json_object *request,
+                                 struct json_object **reply);
+static inline int nodes_bind_session(int fd);
+
+// Connect to the broker client socket with bounded socket I/O and session bind.
 static inline int nodes_connect(const char *endpoint) {
     if (!endpoint || !endpoint[0] || strlen(endpoint) >= sizeof(((struct sockaddr_un *)0)->sun_path))
         return -EINVAL;
@@ -56,6 +62,11 @@ static inline int nodes_connect(const char *endpoint) {
         int error = errno;
         close(fd);
         return -error;
+    }
+    int bound = nodes_bind_session(fd);
+    if (bound) {
+        close(fd);
+        return bound;
     }
     return fd;
 }
@@ -123,6 +134,44 @@ static inline struct json_object *nodes_command(const char *name) {
     }
     json_object_object_add(message, "command", value);
     return message;
+}
+
+// Bind this connection using the token held behind an inherited fd.
+static inline int nodes_bind_session(int fd) {
+    const char *raw_fd = getenv("NERFS_SESSION_TOKEN_FD");
+    if (raw_fd == NULL) return 0;
+    if (!*raw_fd) return -EACCES;
+    if (raw_fd[0] == '0' && raw_fd[1] != '\0') return -EACCES;
+    long token_fd = 0;
+    for (const char *cursor = raw_fd; *cursor; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') return -EACCES;
+        token_fd = token_fd * 10 + (*cursor - '0');
+        if (token_fd > INT_MAX) return -EACCES;
+    }
+    struct stat info;
+    if (fstat((int)token_fd, &info) || !S_ISREG(info.st_mode) ||
+        info.st_size != 64) return -EACCES;
+    char token[65];
+    if (pread((int)token_fd, token, 64, 0) != 64) return -EACCES;
+    token[64] = 0;
+    for (size_t index = 0; index < 64; ++index) {
+        char ch = token[index];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            return -EACCES;
+    }
+    struct json_object *message = nodes_command("bind");
+    if (!message) return -ENOMEM;
+    json_object_object_add(message, "token", json_object_new_string(token));
+    struct json_object *reply = NULL;
+    int result = nodes_exchange(fd, message, &reply);
+    if (!result) {
+        struct json_object *bound = NULL;
+        if (!json_object_object_get_ex(reply, "bound", &bound) ||
+            !json_object_is_type(bound, json_type_boolean) ||
+            !json_object_get_boolean(bound)) result = -EIO;
+    }
+    if (reply) json_object_put(reply);
+    return result;
 }
 
 // Read a nonnegative integer field without accepting JSON coercions.
@@ -268,6 +317,34 @@ static inline int nodes_list(const char *endpoint, struct node_list *list) {
     struct json_object *reply = NULL;
     int result = nodes_exchange(fd, message, &reply);
     if (!result) result = nodes_decode_list(reply, list);
+    if (reply) json_object_put(reply);
+    close(fd);
+    return result;
+}
+
+// Recheck live read authorization for one node before returning cached bytes.
+static inline int nodes_check_read(const char *endpoint, const char *name) {
+    if (!endpoint || !name) return -EINVAL;
+    size_t length = strnlen(name, NODE_RPC_NAME_MAX + 1);
+    if (!length || length > NODE_RPC_NAME_MAX) return -EINVAL;
+    int fd = nodes_connect(endpoint);
+    if (fd < 0) return fd;
+    struct json_object *message = nodes_command("read_check");
+    if (!message) {
+        close(fd);
+        return -ENOMEM;
+    }
+    json_object_object_add(message, "resource", json_object_new_string("node"));
+    json_object_object_add(message, "operation", json_object_new_string("read"));
+    json_object_object_add(message, "name", json_object_new_string(name));
+    struct json_object *reply = NULL;
+    int result = nodes_exchange(fd, message, &reply);
+    if (!result) {
+        struct json_object *allowed = NULL;
+        if (!json_object_object_get_ex(reply, "allowed", &allowed) ||
+            !json_object_is_type(allowed, json_type_boolean) ||
+            !json_object_get_boolean(allowed)) result = -EIO;
+    }
     if (reply) json_object_put(reply);
     close(fd);
     return result;

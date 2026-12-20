@@ -14,6 +14,7 @@ from unittest import mock
 import workspace_isolation as isolation
 import workspace_origin as origin
 import workspace_session as session
+import workspace_trust as trust
 
 
 class FakeProcess:
@@ -131,6 +132,24 @@ class SessionFixture(unittest.TestCase):
 class SessionPreparationTests(SessionFixture):
     """Check private state, signed grants, config validation and broker argv."""
 
+    def assert_private_modes(self, prepared):
+        """Require exact owner and permission bits on session-private artifacts."""
+        paths = (
+            (prepared.grant_path, 0o600),
+            (prepared.public_key_path, 0o644),
+            (prepared.private_dir / f"{prepared.session_id}.private.pem", 0o600),
+            (prepared.state_dir, 0o711),
+            (prepared.private_dir, 0o700),
+            (prepared.work_dir, 0o700),
+            (prepared.tmp_dir, 0o700),
+            (prepared.token_file, 0o600),
+        )
+        for path, mode in paths:
+            self.assertEqual(stat.S_IMODE(path.lstat().st_mode), mode)
+        self.assertEqual(
+            stat.S_IMODE(prepared.seccomp_filter.lstat().st_mode), 0o644,
+        )
+
     def test_prepare_signs_grant_and_keeps_private_material_owner_only(self):
         """Bind the signed grant to workspace, UID, nonce and absolute deadline."""
         config = self.config(
@@ -155,16 +174,9 @@ class SessionPreparationTests(SessionFixture):
         self.assertEqual(len(prepared.launcher_id), 64)
         self.assertTrue(prepared.session_id.startswith("sess-"))
         grant_path = prepared.grant_path
-        self.assertEqual(stat.S_IMODE(grant_path.lstat().st_mode), 0o600)
-        self.assertEqual(
-            stat.S_IMODE(prepared.public_key_path.lstat().st_mode), 0o644,
-        )
-        private_key = prepared.private_dir / f"{prepared.session_id}.private.pem"
-        self.assertEqual(stat.S_IMODE(private_key.lstat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(prepared.state_dir.lstat().st_mode), 0o711)
-        self.assertEqual(stat.S_IMODE(prepared.private_dir.lstat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(prepared.work_dir.lstat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(prepared.tmp_dir.lstat().st_mode), 0o700)
+        self.assert_private_modes(prepared)
+        self.assertEqual(prepared.origin_mode, "direct")
+        self.assertEqual(len(prepared.session_token), 64)
         record = origin.load_signed_grant(grant_path)
         self.assertEqual(record["signature"], record["signature"].lower())
         verified = origin.verify_grant(
@@ -294,6 +306,8 @@ class SessionPreparationTests(SessionFixture):
         self.assertIn("--origin-public-key", command)
         self.assertIn("--session-nonce", command)
         self.assertIn(prepared.session_nonce, command)
+        self.assertIn("--session-token-file", command)
+        self.assertIn(str(prepared.token_file), command)
         self.assertIn("--audit-log", command)
         for forbidden in ("--workspace", "--allow-operation", "--scope-prefix",
                           "--scope-uses", "--scope-ttl"):
@@ -315,6 +329,109 @@ class SessionPreparationTests(SessionFixture):
         self.assertEqual(environment["BUILD_DIR"], "/scratch/build")
         self.assertNotIn("SECRET_TOKEN", environment)
         self.assertNotIn("LD_PRELOAD", environment)
+
+class SessionTrustAndSeccompTests(SessionFixture):
+    """Exercise challenge origin, bearer-token and seccomp session wiring."""
+
+    def trust_config(self, **overrides):
+        """Create one enrolled keypair and trust-store session configuration."""
+        keys = self.root / "keys"
+        keys.mkdir()
+        private = keys / "launcher.pem"
+        public = keys / "launcher.pub"
+        launcher_id = origin.generate_keypair(private, public)
+        store = keys / "trust.json"
+        trust.enroll_public_key(store, public)
+        values = {
+            "signing_key": private,
+            "public_key": public,
+            "trust_store": store,
+        }
+        values.update(overrides)
+        return self.config(**values), private, public, store, launcher_id
+
+    def test_trust_mode_prepares_broker_challenge_without_presigning(self):
+        """Leave the grant unsigned until the broker supplies its fresh nonce."""
+        config, _private, _public, store, launcher_id = self.trust_config()
+        prepared = session.prepare_session(config)
+        self.assertEqual(prepared.origin_mode, "challenge")
+        self.assertIsNone(prepared.grant)
+        self.assertEqual(prepared.session_nonce, "")
+        self.assertEqual(prepared.launcher_id, launcher_id)
+        self.assertFalse(prepared.challenge_path.exists())
+        self.assertFalse(prepared.grant_path.exists())
+        self.assertEqual(prepared.trust_store, store)
+        command = session.broker_command(Path("/usr/bin/nerfs-broker"), config, prepared)
+        for flag in ("--trust-store", "--session-id", "--challenge-path",
+                     "--origin-grant", "--session-token-file"):
+            self.assertIn(flag, command)
+        self.assertNotIn("--origin-public-key", command)
+        self.assertNotIn("--session-nonce", command)
+
+    def test_trust_mode_rejects_unenrolled_and_incomplete_credentials(self):
+        """Require an actively enrolled key before starting a challenge session."""
+        config, _private, _public, _store, _launcher_id = self.trust_config()
+        other_private = self.root / "other.pem"
+        other_public = self.root / "other.pub"
+        origin.generate_keypair(other_private, other_public)
+        bad = replace_config(config, signing_key=other_private, public_key=other_public)
+        with self.assertRaises(session.SessionError):
+            session.prepare_session(bad)
+        with self.assertRaises(ValueError):
+            session.prepare_session(self.config(trust_store=config.trust_store))
+
+    def test_complete_challenge_binds_grant_to_nonce_and_enrolled_key(self):
+        """Read the broker challenge, sign it and verify the resulting grant."""
+        config, _private, _public, store, _launcher_id = self.trust_config()
+        prepared = session.prepare_session(config)
+        challenge = trust.new_challenge(
+            prepared.session_id, config.client_uid, 4_000, 60_000_000_000,
+        )
+        trust.save_challenge(challenge, prepared.challenge_path)
+        fake = FakeProcess()
+        with mock.patch("workspace_session.clock_boottime_ns", return_value=5_000):
+            observed = session._wait_for_challenge(
+                fake, config, prepared, 1.0,
+            )
+            grant_submitted = session._submit_challenge_grant(
+                config, prepared, observed,
+            )
+        self.assertEqual(observed, challenge)
+        record = origin.load_signed_grant(prepared.grant_path)
+        grant = trust.verify_grant_for_challenge(record, store, challenge, 6_000)
+        self.assertEqual(grant, grant_submitted)
+        self.assertEqual(grant.workspace, config.workspace)
+        self.assertEqual(grant.operation, config.operation)
+        self.assertEqual(grant.session_nonce, challenge.nonce)
+        self.assertEqual(grant.uses, config.uses)
+
+    def test_session_plan_binds_token_and_passes_prepared_seccomp_filter(self):
+        """Expose only the filter and inherited token-fd environment to the plan."""
+        config = self.config(sandbox="setpriv")
+        prepared = session.prepare_session(config)
+        sentinel = isolation.IsolationPlan(
+            ("/bin/true",), {}, {"test": True}, prepared.work_dir, prepared.tmp_dir,
+        )
+        with mock.patch.object(
+            isolation, "build_launch_plan", return_value=sentinel,
+        ) as build:
+            plan = session.session_plan(
+                config, prepared, ("/bin/true",), token_fd=9,
+            )
+        self.assertIs(plan, sentinel)
+        kwargs = build.call_args.kwargs
+        self.assertEqual(kwargs["seccomp_filter"], prepared.seccomp_filter)
+        self.assertEqual(
+            kwargs["extra_environment"], {"NERFS_SESSION_TOKEN_FD": "9"},
+        )
+        self.assertEqual(kwargs["read_only_paths"], (prepared.state_dir,))
+
+
+def replace_config(config, **changes):
+    """Return one copy of a frozen session config with selected replacements."""
+    from dataclasses import replace
+    return replace(config, **changes)
+
 
 class SessionRuntimeTests(SessionFixture):
     """Check readiness, signal escalation, launch orchestration and CLI errors."""
@@ -387,11 +504,15 @@ class SessionRuntimeTests(SessionFixture):
             ("/fake/child",), {"HOME": "/workspace"}, {"test": True},
             prepared.work_dir, prepared.tmp_dir,
         )
+        token_fd = os.open(os.devnull, os.O_RDONLY)
         with (
             mock.patch("workspace_session.resolve_broker", return_value=self.root / "brk") as resolve,
             mock.patch("workspace_session.prepare_session", return_value=prepared),
             mock.patch.object(session, "_start_broker", return_value=(broker, log)) as start,
             mock.patch.object(session, "session_plan", return_value=plan) as plan_call,
+            mock.patch.object(
+                session.binding, "create_token_memfd", return_value=token_fd,
+            ),
             mock.patch("workspace_session.subprocess.Popen", return_value=child) as popen,
             mock.patch.object(session, "_stop_process", return_value=0) as stop,
             mock.patch.object(session, "_cleanup_sockets") as cleanup_sockets,
@@ -401,8 +522,15 @@ class SessionRuntimeTests(SessionFixture):
         self.assertEqual(status, 7)
         resolve.assert_called_once_with(config.broker)
         start.assert_called_once_with(self.root / "brk", config, prepared, 1)
-        plan_call.assert_called_once_with(config, prepared, 1, ("/bin/sh",))
-        popen.assert_called_once_with(plan.command, env=plan.environment, close_fds=True)
+        plan_call.assert_called_once_with(
+            config, prepared, ("/bin/sh",), token_fd=token_fd,
+        )
+        popen.assert_called_once_with(
+            plan.command, env=plan.environment, close_fds=True,
+            pass_fds=(token_fd,),
+        )
+        with self.assertRaises(OSError):
+            os.fstat(token_fd)
         stop.assert_called_once_with(broker, session.DEFAULT_BROKER_STOP_TIMEOUT)
         cleanup_sockets.assert_called_once_with(prepared.state_dir)
         cleanup.assert_called_once_with(prepared, config)
@@ -473,7 +601,14 @@ class SessionRuntimeTests(SessionFixture):
         self.assertEqual(config.ttl_ns, 30_000_000_000)
         self.assertEqual(config.sandbox, "setpriv")
         self.assertTrue(config.landlock)
+        self.assertTrue(config.seccomp)
         self.assertEqual(config.command, ("/bin/sh", "-c", "printf '%s' \"$HOME\""))
+        minimal = session._config_from_args(session._build_parser().parse_args([
+            "--client-uid", "9", "--workspace", "w", "--allow-operation", "op",
+            "--no-seccomp", "--trust-store", str(self.root / "trust.json"),
+        ]))
+        self.assertFalse(minimal.seccomp)
+        self.assertEqual(minimal.trust_store, self.root / "trust.json")
         self.assertEqual(
             session._config_from_args(session._build_parser().parse_args([
                 "--client-uid", "9", "--workspace", "w", "--allow-operation", "op",

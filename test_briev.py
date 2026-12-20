@@ -22,9 +22,11 @@ def setUpModule():
         ["make", "check-mirror"], capture_output=True, text=True, timeout=180, check=False
     )
     report = build.stdout + build.stderr
+    proven = re.search(r"--verify-bodies: \d+ proven \((\d+) own\)", report)
     if (
         build.returncode
-        or not re.search(r"proven \(7 own\)", report)
+        or proven is None
+        or int(proven.group(1)) < 7
         or re.search(
             r": (step|tick_stage|remaining|navigate|fixture|expected_move|relative):",
             report,

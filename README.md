@@ -13,7 +13,7 @@ Design proposals include [rituals and the Totem](docs/architecture/rituals.md) a
 
 The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.
 
-The [Briev session trace](briev/README.md) runs all four chess journeys and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The workspace broker, launcher scope, multi-node policy, audit vocabulary and signed-origin field policy compile from Briev. `nerfs-nodes` is the standalone node console; the broker also serves `nerfs-nodes-mount` and `nerfs-workspace-mount`, while `nerfs-session` launches a signed, isolated lab session. The interactive demo still uses Python.
+The [Briev session trace](briev/README.md) runs all four chess journeys and supports [read-only fixture commands](briev/README.md#read-only-fixtures). The workspace broker, launcher scope, multi-node policy, audit vocabulary, signed-origin fields and protected-read decision compile from Briev. `nerfs-nodes` is the standalone node console; the broker also serves `nerfs-nodes-mount` and `nerfs-workspace-mount`, while `nerfs-session` launches a challenge-bound, read-revalidated, seccomp-hardened lab session. The interactive demo still uses Python.
 
 ## Take a walk
 
@@ -104,11 +104,22 @@ dirty close discards staged bytes, a stale generation returns `ESTALE`, and
 the operator can resolve durable receipts with `node_receipt`. See
 [the write contract](docs/architecture/writes.md#mounted-node-namespace).
 
-For a signed launcher session, `nerfs-session` creates an operator-owned
-state tree, signs an Ed25519 origin grant with OpenSSL, starts the broker on
-that exact grant and launches the requested command as a distinct UID with a
-scrubbed environment, resource limits and optional namespace or Landlock
-confinement:
+For a signed launcher session, enroll the launcher public key in an
+owner-only trust store first:
+
+```sh
+python3 -B -c 'import workspace_trust as t; t.enroll_public_key("trust.json", "launcher.pub")'
+```
+
+`nerfs-session` then creates an operator-owned state tree, starts the broker
+before binding any socket, receipts a fresh challenge nonce, signs that
+challenge with the enrolled Ed25519 key and launches the requested command as
+a distinct UID. The child receives a random 32-byte session token through a
+sealed memfd and file descriptor, never as an environment value. Broker and
+FUSE reads are rechecked against the live Briev scope; held handles fail with
+`EACCES` after expiry/revocation and renamed or unlinked nodes return
+`ENOENT`. Seccomp is enabled by default, with Landlock and bubblewrap
+composable around it:
 
 ```sh
 nerfs-session --client-uid 100001 \
@@ -116,13 +127,19 @@ nerfs-session --client-uid 100001 \
   --scope-uses 4 --scope-ttl 60 \
   --state /path/to/operator-state --workspace-dir /path/to/client-work \
   --signing-key /path/to/launcher.pem --public-key /path/to/launcher.pub \
+  --trust-store /path/to/trust.json \
   --sandbox setpriv -- /bin/sh
 ```
 
-The grant binds workspace, operation, prefix, uses, client UID, session
-nonce, boot-clock deadline and public-key ID. A software key is not hardware
-identity; see [signed origin and isolation](docs/architecture/security.md)
-and [incident access](docs/architecture/incident-access.md) for the remaining
+The broker-issued challenge binds the session ID, nonce, client UID and
+boot-clock window; the signed grant adds workspace, operation, prefix, uses
+and deadline. Challenge files are consumed once and no broker socket is bound
+before verification. `--no-seccomp` exists for lab diagnosis. Omitting
+`--trust-store` keeps the explicit ephemeral-key/direct lab fallback. A
+software key, optional namespaces and a local audit chain are not hardware
+identity or independent recovery; see
+[signed origin and isolation](docs/architecture/security.md) and
+[incident access](docs/architecture/incident-access.md) for the remaining
 production limits.
 
 ## Before anything gets real
