@@ -1,6 +1,6 @@
 # NERFS — Non-Euclidean Reactive File System
 
-The Linux prototype mounts read-only synthetic graphs. The build runs two
+The Absinthe lab adapter mounts read-only synthetic graphs. Its build runs two
 checked Briev journeys and embeds their ledger and recipe in a libfuse3
 executable. Both graphs present the same paths and public text. Their
 internal graph and fixture IDs differ.

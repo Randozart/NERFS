@@ -269,3 +269,18 @@ post-session head, and confirms an empty/truncated log copy fails against it.
 The raw audit chain remains unkeyed; with software keys, external retention of
 the signed checkpoint is still required for rollback detection outside the
 affected host.
+
+## 2026-12-20 14:40 CET
+
+The standalone filesystem now mounts configurable graph views with
+synthetic files, portals, and callback rules. Native mounts support
+durable writes, directory and file moves, and open-handle identity
+across moves. Branches keep a local base snapshot with a sparse
+copy-on-write overlay. Named snapshots preserve nested and empty
+directories through export, merge, and restore. The native commit feed
+supports operation and path selectors.
+
+The focused VM run at `8a61a11` exercised a subtree move with an open
+writer, a nested Vim save, unmount and remount, and native snapshot,
+merge, and restore through the CLI. The full broker VM still has open
+timing reports. [Filesystem usage](fuse/README.md#configurable-read-only-projections)

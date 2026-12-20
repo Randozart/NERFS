@@ -1,14 +1,14 @@
 # NERFS filesystem core
 
-**Status:** Partial implementation. The [standalone projection mount](../../fuse/README.md#configurable-read-only-projections)
-serves configurable, immutable synthetic files and directories. The
-[lab FUSE adapter](../../fuse/nerfs.c)
-mounts either of two fixed synthetic graphs, with optional lab leases. It
-demonstrates identical public paths over distinct fixtures and a return route
-via a relative symlink. The standalone mount supports configurable
-internal portals and a best-effort callback event pipe with declarative
-operation, path and outcome matching. The broader
-reaction and storage contracts below remain proposals.
+The standalone mount serves synthetic files, internal portals, writable
+native trees, and declarative callback events. Native storage supports
+copy-on-write branches, nested snapshots, and durable commit events. The
+development roadmap records the remaining acceptance work.
+[Standalone mount usage](../../fuse/README.md#configurable-read-only-projections)
+
+The separate Absinthe lab adapter mounts either of two fixed synthetic
+graphs with optional leases. Both expose the same paths and a relative
+symlink return route. [Lab FUSE adapter](../../fuse/nerfs.c)
 
 NERFS is the **Non-Euclidean Reactive File System**. It owns the namespace
 presented to ordinary Linux clients, the mapping from that namespace to
@@ -92,19 +92,18 @@ a wholly synthetic floor plan. These behaviors work through `ls`,
 
 ### Linux projection contract
 
-The first release fixes one validated view and generation per mount.
-An external controller selects the view at mount time. An updated
-projection is published as a new mount generation. This gives dentries,
-inode attributes, page cache and directory streams a single view to
-describe. Concurrent views may be mounted separately. Request credentials
+Each mount fixes a validated manifest. An external controller can publish
+a different manifest as a new mount generation. Native bindings within
+that manifest can expose mutable contents and one mutable directory
+tree. Concurrent views may be mounted separately. Request credentials
 can accompany events where available. Selecting different lookup results
 by process identity on a shared mount would require a separately
 validated cache model.
 
-- Projected objects whose visible metadata, content or directory edges
-  differ have distinct inode identities within a mount. Repeated lookups
-  of an unchanged entry return stable identity. An open handle stays
-  bound to its projected object and generation for its lifetime.
+- Immutable fixtures have mount-local projected inode numbers. A mutable
+  tree uses libfuse inode allocation. Native handles separately pin a
+  persistent object identity and content version. File and subtree moves
+  preserve that identity.
 - Directory streams have stable ordering and resume offsets. File
   reads respect offsets and EOF. Unknown entries return `ENOENT`.
   The read-only release reports the usual Linux errors for unsupported
@@ -258,8 +257,7 @@ remain open. [Filesystem usage](../../fuse/README.md#configurable-read-only-proj
    passes, specify writable objects, concurrent rename and durability
    before expanding the event vocabulary to committed mutations.
 
-Configuration syntax, the event transport, writable backing stores and
-live changes within a single mount remain open. The existing
-[leased fixture adapter](../../fuse/README.md) and [brokered write
-prototype](writes.md) provide reference behavior for their respective
-integrations.
+JSON manifests and event rules, a local observer pipe, and SQLite-backed
+native storage implement the current configuration and storage contracts.
+In-place replacement of a mounted manifest, additional content providers,
+and declarative actions beyond event delivery remain open.

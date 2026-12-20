@@ -131,3 +131,11 @@ lease checks associated with NERFS #1–#4. The broker readiness and
 replay rejection phases passed with separate bounded waits and
 explicit rejection checks. This covers the failure sites reported
 in NERFS #5 and #6. It is one passing rerun under TCG.
+
+## 2026-12-20 14:40 CET
+
+The fixes recorded above for NERFS #1–#4 are present. The focused
+filesystem VM covers lease withdrawal, native mounts, nested history,
+and Vim. The full broker VM separately reproduced readiness and replay
+timeouts after the harness changes. NERFS #5 and #6 still track those
+failures. All six GitHub records are open.

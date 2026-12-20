@@ -2,16 +2,17 @@
 
 > Indulge the Absinthe.
 
-[Install the Linux filesystem](fuse/README.md) to mount either synthetic graph.
-Briev supplies the fixtures and checks the graph, resource and 60-second lease
-in live mode. Each graph presents the same paths. The installed Absinthe launcher can
-mount the graph selected by an interactive journey.
+NERFS mounts configurable graph views with synthetic files, portals, and
+rules that emit filesystem events. Native files and directory trees can be
+edited through a graph, forked into copy-on-write branches, and retained as
+snapshots. [Install and mount NERFS](fuse/README.md)
 
 Read the [architecture overview](docs/architecture/README.md), [threat model](docs/architecture/security.md) and [evaluation plan](docs/architecture/evaluation.md).
 
-The [filesystem core specification](docs/architecture/filesystem.md) proposes
-configurable graph navigation, synthetic views and filesystem reactions that
-can run independently of the lab's security stack.
+The standalone filesystem runs independently of Absinthe. Absinthe can
+select and mount either of the two leased lab graphs after an interactive
+journey. The filesystem specification tracks the implemented contracts
+and remaining acceptance work. [Filesystem specification](docs/architecture/filesystem.md)
 
 Design proposals include [rituals and the Totem](docs/architecture/rituals.md) and [the Bridge of Death](docs/architecture/bridge.md). These commands are outside the current walkthrough.
 

@@ -1,8 +1,9 @@
 # NERFS and Absinthe architecture
 
-The proposed [NERFS filesystem core contract](filesystem.md) defines graph
-navigation, synthetic views and reactions to file operations. This overview
-describes the Absinthe lab and its security integrations around the filesystem.
+The filesystem core contract describes configurable graph navigation,
+synthetic views, writable native trees, and filesystem reactions. This
+overview covers the Absinthe lab and its security integrations.
+[Filesystem core contract](filesystem.md)
 
 **Status · 20 December 2026** · The Python lab, Briev trace, leased Linux graphs, scoped broker, multi-node synthetic store and signed launcher sessions exist. The systems design below is a proposal for a disposable VM. No component currently protects real host data.
 

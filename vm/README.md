@@ -21,7 +21,18 @@ running. It unmounts and waits for each daemon. The harness requires
 failure or timeout fails the smoke test. The harness removes its temporary
 image on exit. The staged package remains at the path you supplied.
 
-With a complete staged install, the harness also tests the writable
+A complete staged install also exercises the standalone filesystem. Set
+`NERFS_VM_NATIVE_ONLY=1` to run the leased fixtures, graph projections,
+and native filesystem checks. Set `NERFS_VM_EDITOR=1` to include Vim from
+the host. The focused run covers portals, observer events, conflicting
+writers, file and directory moves, native history, and remount persistence.
+
+```sh
+NERFS_VM_NATIVE_ONLY=1 NERFS_VM_EDITOR=1 \
+    sh vm/smoke.sh /path/to/vmlinuz "$stage/usr/bin/nerfs-mirror"
+```
+
+The full staged run also tests the writable
 workspace mount. The broker runs under guest UID 0 and the mount and
 writer run under guest UID 1. The guest uses a temporary SQLite database. The initramfs includes the
 compiled Briev workspace policy and the `_ctypes`/libffi runtime needed to
