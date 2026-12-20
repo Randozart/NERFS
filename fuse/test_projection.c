@@ -70,5 +70,15 @@ int main(void) {
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
         assert(parse_manifest(invalid[i]) == -1);
+    assert(parse_manifest("[[\"/hall/home\",\"portal\",\"/\"],"
+                          "[\"/hall/alias\",\"portal\",\"/hall/report\"],"
+                          "[\"/loop\",\"portal\",\"/loop\"]]") == 0);
+    char link[32];
+    struct stat status;
+    assert(read_link("/hall/home", link, sizeof(link)) == 0 && !strcmp(link, ".."));
+    assert(read_link("/hall/alias", link, sizeof(link)) == 0 &&
+           !strcmp(link, "../hall/report"));
+    assert(attributes("/loop", &status, NULL) == 0 && S_ISLNK(status.st_mode));
+    assert(read_link("/loop", link, sizeof(link)) == 0 && !strcmp(link, "loop"));
     return 0;
 }

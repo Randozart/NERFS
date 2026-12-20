@@ -11,11 +11,13 @@
 #define MAX_NODES 256
 #define MAX_MANIFEST (1024 * 1024)
 
-typedef int64_t (*manifest_entry)(int64_t, int64_t, int64_t, int64_t);
+typedef int64_t (*manifest_entry)(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t projection_manifest(int64_t *state, int64_t input, manifest_entry emit);
 extern int64_t projection_edge(int64_t inode, int64_t parent, int64_t directory);
 extern int64_t projection_listed(int64_t inode, int64_t parent, int64_t directory, int64_t offset);
 extern int64_t projection_read(int64_t length, int64_t offset, int64_t requested);
+
+enum node_kind { DIRECTORY, FILE_NODE, PORTAL };
 
 struct node {
     const char *path;
@@ -23,12 +25,14 @@ struct node {
     const char *content;
     size_t length;
     size_t parent;
+    enum node_kind kind;
 };
 
 static struct node nodes[MAX_NODES] = {{.path = "/", .name = "/"}};
 static size_t count = 1;
 static char strings[MAX_MANIFEST + 2 * MAX_NODES];
 static size_t strings_used;
+static char targets[MAX_NODES][4096];
 
 // Inode numbers are manifest positions plus one. Zero represents no match.
 static size_t lookup(const char *path) {
@@ -48,7 +52,7 @@ static const char *keep_string(const char *text, size_t length) {
 
 // Bind a declared entry to a previously admitted directory.
 static int64_t add_node(int64_t path_address, int64_t path_size,
-                        int64_t text_address, int64_t text_size) {
+                        int64_t text_address, int64_t text_size, int64_t kind) {
     const char *path = (const char *)(intptr_t)path_address;
     const char *text = (const char *)(intptr_t)text_address;
     size_t path_length = path_size;
@@ -64,22 +68,50 @@ static int64_t add_node(int64_t path_address, int64_t path_size,
     else memcpy(parent_path, path, parent_length);
     parent_path[parent_length] = 0;
     size_t parent = lookup(parent_path);
-    if (!parent || !projection_edge(count + 1, parent, !nodes[parent - 1].content))
+    if (!parent || !projection_edge(count + 1, parent, nodes[parent - 1].kind == DIRECTORY))
         return -1;
     size_t name_offset = (size_t)(separator + 1 - path);
     path = keep_string(path, path_length);
     nodes[count++] = (struct node){
         .path = path, .name = path + name_offset,
-        .parent = parent, .length = text_length,
+        .parent = parent, .length = text_length, .kind = kind,
         .content = text ? keep_string(text, text_length) : NULL
     };
+    return 0;
+}
+
+// Render the declared destination relative to the portal's containing directory.
+static int render_portal(size_t index) {
+    struct node *node = &nodes[index];
+    if (!lookup(node->content)) return -1;
+    char *target = targets[index];
+    size_t length = 0;
+    for (size_t parent = node->parent; parent > 1; parent = nodes[parent - 1].parent) {
+        memcpy(target + length, "../", 3);
+        length += 3;
+    }
+    size_t suffix = node->length - 1;
+    if (!suffix) {
+        if (length) --length;
+        else target[length++] = '.';
+    } else {
+        if (length + suffix >= sizeof(targets[index])) return -1;
+        memcpy(target + length, node->content + 1, suffix);
+        length += suffix;
+    }
+    target[length] = 0;
+    node->content = target;
+    node->length = length;
     return 0;
 }
 
 // Invoke the Briev export with its per-call state and synchronous entry callback.
 static int parse_manifest(const char *text) {
     int64_t state = 0;
-    return projection_manifest(&state, (intptr_t)text, add_node) ? -1 : 0;
+    if (projection_manifest(&state, (intptr_t)text, add_node)) return -1;
+    for (size_t i = 1; i < count; ++i)
+        if (nodes[i].kind == PORTAL && render_portal(i)) return -1;
+    return 0;
 }
 
 // Read bounded input and let the Briev parser decode the manifest.
@@ -99,14 +131,15 @@ static int load_manifest(const char *name) {
 static void metadata(size_t inode, struct stat *st) {
     const struct node *node = &nodes[inode - 1];
     *st = (struct stat){
-        .st_ino = inode, .st_mode = node->content ? S_IFREG | 0444 : S_IFDIR | 0555,
-        .st_nlink = node->content ? 1 : 2, .st_uid = getuid(), .st_gid = getgid(),
+        .st_ino = inode, .st_mode = node->kind == DIRECTORY ? S_IFDIR | 0555 :
+                                   node->kind == PORTAL ? S_IFLNK | 0777 : S_IFREG | 0444,
+        .st_nlink = node->kind == DIRECTORY ? 2 : 1, .st_uid = getuid(), .st_gid = getgid(),
         .st_size = (off_t)node->length, .st_blksize = 4096,
         .st_blocks = (blkcnt_t)((node->length + 511) / 512)
     };
-    if (!node->content)
+    if (node->kind == DIRECTORY)
         for (size_t i = inode; i < count; ++i)
-            if (nodes[i].parent == inode && !nodes[i].content) ++st->st_nlink;
+            if (nodes[i].parent == inode && nodes[i].kind == DIRECTORY) ++st->st_nlink;
 }
 
 // Resolve a pathname to metadata, including negative lookup outcomes.
@@ -124,7 +157,7 @@ static int entries(const char *path, void *out, fuse_fill_dir_t fill, off_t off,
     (void)flags;
     size_t inode = lookup(path);
     if (!inode) return -ENOENT;
-    if (nodes[inode - 1].content) return -ENOTDIR;
+    if (nodes[inode - 1].kind != DIRECTORY) return -ENOTDIR;
     if (off < 0) return -EINVAL;
     struct stat st;
     metadata(inode, &st);
@@ -143,10 +176,23 @@ static int entries(const char *path, void *out, fuse_fill_dir_t fill, off_t off,
 static int open_file(const char *path, struct fuse_file_info *fi) {
     size_t inode = lookup(path);
     if (!inode) return -ENOENT;
-    if (!nodes[inode - 1].content) return -EISDIR;
+    if (nodes[inode - 1].kind != FILE_NODE)
+        return nodes[inode - 1].kind == DIRECTORY ? -EISDIR : -ELOOP;
     if ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_APPEND | O_TRUNC)))
         return -EROFS;
     fi->fh = inode;
+    return 0;
+}
+
+// Return the relative destination to the kernel's symlink resolver.
+static int read_link(const char *path, char *out, size_t size) {
+    size_t inode = lookup(path);
+    if (!inode) return -ENOENT;
+    const struct node *node = &nodes[inode - 1];
+    if (node->kind != PORTAL || !size) return -EINVAL;
+    size_t length = node->length < size ? node->length : size - 1;
+    memcpy(out, node->content, length);
+    out[length] = 0;
     return 0;
 }
 
@@ -180,7 +226,7 @@ int main(int argc, char **argv) {
     }
     const struct fuse_operations ops = {
         .init = initialize, .getattr = attributes, .readdir = entries,
-        .open = open_file, .read = read_file
+        .open = open_file, .read = read_file, .readlink = read_link
     };
     char *args[] = {argv[0], "-f", "-o", "ro,nosuid,nodev,noexec,default_permissions",
                     argv[2], NULL};

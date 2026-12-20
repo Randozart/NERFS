@@ -23,21 +23,22 @@ defn manifest_path(path: String, length: Int) -> Bool {
 };
 
 // Preserve byte lengths across the host boundary, including embedded NULs.
-defn emit_entry(entry: JsonValue, emit: fn(Int, Int, Int, Int) -> Int) -> Int {
+defn emit_entry(entry: JsonValue, emit: fn(Int, Int, Int, Int, Int) -> Int) -> Int {
     let count = json_length(entry);
-    when !json_is_array(entry) || count < 1 || count > 2 { term -1; };
+    when !json_is_array(entry) || count < 1 || count > 3 { term -1; };
     let path_value = json_get_by_index(entry, 0);
     when is_err(path_value) { term -1; };
     term match unwrap(path_value) {
         StrVal(path) => {
             let length = str_len_bytes(path);
             when !manifest_path(path, length) { term -1; };
-            when count == 1 { term CallPtr#(emit, str_to_c(path), length, 0, 0); };
+            when count == 1 { term CallPtr#(emit, str_to_c(path), length, 0, 0, 0); };
             let text_value = json_get_by_index(entry, 1);
             when is_err(text_value) { term -1; };
+            when count == 3 { term emit_portal(entry, unwrap(text_value), path, length, emit); };
             term match unwrap(text_value) {
                 StrVal(text) => CallPtr#(emit, str_to_c(path), length,
-                                        str_to_c(text), str_len_bytes(text)),
+                                        str_to_c(text), str_len_bytes(text), 1),
                 _ => -1,
             };
         }
@@ -45,8 +46,25 @@ defn emit_entry(entry: JsonValue, emit: fn(Int, Int, Int, Int) -> Int) -> Int {
     };
 };
 
+// Portal targets identify canonical entries in this mount's own projection.
+defn emit_portal(entry: JsonValue, tag: JsonValue, path: String, length: Int,
+                 emit: fn(Int, Int, Int, Int, Int) -> Int) -> Int {
+    let portal = match tag { StrVal(name) => name == "portal", _ => false };
+    when !portal { term -1; };
+    let value = json_get_by_index(entry, 2);
+    when is_err(value) { term -1; };
+    term match unwrap(value) {
+        StrVal(target) => {
+            let size = str_len_bytes(target);
+            when target != "/" && !manifest_path(target, size) { term -1; };
+            term CallPtr#(emit, str_to_c(path), length, str_to_c(target), size, 2);
+        }
+        _ => -1,
+    };
+};
+
 // Load a whole manifest before the FUSE process serves any requests.
-export defn projection_manifest(input: Int, emit: fn(Int, Int, Int, Int) -> Int) -> Int {
+export defn projection_manifest(input: Int, emit: fn(Int, Int, Int, Int, Int) -> Int) -> Int {
     let result = json_parse(cstr_to_briev(input));
     when is_err(result) { term -1; };
     let value = unwrap(result);

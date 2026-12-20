@@ -229,6 +229,10 @@ mount in a file manager. Unmount with `fusermount3 -u "$HOME/nerfs-view"`.
 The manifest is limited to 1 MiB and 255 entries plus the implicit root.
 Entries are arrays containing an absolute path and optional file text.
 A path alone declares a directory. Parents must precede their children.
+A three-element entry such as `["/hall/home", "portal", "/"]` declares a
+portal to another entry in the same manifest. Targets can appear later
+in the manifest. The mount exposes a relative symlink and Linux applies
+its normal limit to chains of links.
 Each process loads one manifest snapshot. Editing the input affects
 future mounts. Automated checks run with `make check-projection`.
 Briev decodes the JSON manifest, checks parent edges and resume positions,
