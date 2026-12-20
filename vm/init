@@ -89,12 +89,15 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
         mkdir /mnt-native
         nerfs-native-mount /native.sqlite /mnt-native &
         native=$!
-        for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            if grep -q ' /mnt-native fuse' /proc/mounts; then break; fi
-            kill -0 "$native"
+        deadline=$(( $(cut -d. -f1 /proc/uptime) + 60 ))
+        until grep -q ' /mnt-native fuse' /proc/mounts; do
+            if ! kill -0 "$native" ||
+               [ "$(cut -d. -f1 /proc/uptime)" -ge "$deadline" ]; then
+                echo "Native mount readiness failed for process $native"
+                exit 1
+            fi
             sleep 1
         done
-        grep -q ' /mnt-native fuse' /proc/mounts
         printf 'persistent' | dd of=/mnt-native/report conv=fsync
         test "$(cat /mnt-native/report)" = persistent
         fusermount3 -u /mnt-native
