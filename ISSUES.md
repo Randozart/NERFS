@@ -113,3 +113,13 @@ keys, and losing or replacing the external checkpoint file remains outside
 the local verifier's detection. Automatic remote checkpoint retention,
 reconciliation, key rotation policy for the external pin, and device-bound
 checkpoint signing remain open operational work.
+
+## 2026-12-20 09:36 CET
+
+[NERFS #5](https://github.com/Randozart/NERFS/issues/5) records one
+transient QEMU TCG timeout while starting the record-mount broker: the
+30-second readiness budget expired while the broker process was still alive,
+then the context manager waited 20 more seconds before SIGKILL. An immediate
+rerun against the same staged binaries printed `NERFS_VM_PASSED`. The issue
+tracks measuring/raising the guest startup budget or emitting bounded broker
+progress before socket bind; no production deadlock has been established.
