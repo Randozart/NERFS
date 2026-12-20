@@ -233,6 +233,12 @@ CREATE TABLE IF NOT EXISTS node_create_revision (
 CREATE TABLE IF NOT EXISTS graph_directory (
     path TEXT PRIMARY KEY NOT NULL
 );
+CREATE TABLE IF NOT EXISTS graph_directory_base (
+    path TEXT PRIMARY KEY NOT NULL
+);
+CREATE TABLE IF NOT EXISTS graph_directory_baseline (
+    present INTEGER PRIMARY KEY CHECK (present = 1)
+);
 CREATE TABLE IF NOT EXISTS graph_identity (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     path TEXT NOT NULL UNIQUE,
@@ -488,9 +494,17 @@ def _namespace_source(db, kind, source):
 
 def _namespace_change(db, operation, change):
     """Commit a graph name operation against one locked namespace snapshot."""
-    kind, source, target = change.kind, change.source, change.target
+    kind, source = change.kind, change.source
     if kind in {MKDIR, RMDIR}:
         return _change_directory(db, operation, change)
+    if kind == RENAME and _is_graph_dir(db, source):
+        return _move_directory(db, operation, change)
+    return _change_file_namespace(db, operation, change)
+
+
+def _change_file_namespace(db, operation, change):
+    """Apply a file create, delete or rename under the namespace lock."""
+    kind, source, target = change.kind, change.source, change.target
     _require_graph_parent(db, source)
     if target is not None:
         _require_graph_parent(db, target)
@@ -568,6 +582,52 @@ def _remove_directory(db, path):
     db.execute("DELETE FROM graph_directory WHERE path = ?", (path,))
 
 
+def _directory_destination(db, source, target, no_replace):
+    """Validate a directory destination before changing either subtree."""
+    if target.startswith(source + "/"):
+        raise ValueError("directory cannot move into itself")
+    if not _is_graph_dir(db, target.rpartition("/")[0]):
+        raise LookupError("destination parent not found")
+    file_exists = _node_row(db, target) is not None
+    directory_exists = _is_graph_dir(db, target)
+    if not _graph_rename(file_exists or directory_exists, no_replace):
+        raise NameOccupied("destination already exists")
+    if file_exists:
+        raise NotADirectoryError(errno.ENOTDIR, "destination is a file", target)
+    if directory_exists:
+        _remove_directory(db, target)
+
+
+def _move_directory(db, operation, change):
+    """Move a subtree atomically while retaining its open file identities."""
+    source, target = change.source, change.target
+    if source == target:
+        if change.no_replace:
+            raise NameOccupied("destination already exists")
+        return 0
+    _directory_destination(db, source, target, change.no_replace)
+    files, directories = _read_tree(db)
+    descendants = [path for path in files if path.startswith(source + "/")]
+    subtree = [path for path in directories if path == source or path.startswith(source + "/")]
+    for path in subtree + descendants:
+        validate_graph_path(target + path[len(source):])
+    for path in descendants:
+        _relocate_graph_file(db, path, target + path[len(source):])
+    db.executemany("DELETE FROM graph_directory WHERE path = ?", ((path,) for path in subtree))
+    db.executemany("INSERT INTO graph_directory VALUES (?)",
+                   ((target + path[len(source):],) for path in subtree))
+    _record_commit_event(db, operation, RENAME, 0, NodeRequest(source, target=target))
+    return 0
+
+
+def _relocate_graph_file(db, source, target):
+    """Rebind a file and its stable handle ID to a new name."""
+    row = _node_row(db, source)
+    request = NodeRequest(source, target=target, expected=row[0])
+    _authorize(RENAME, request, row, 0)
+    _mutate(db, RENAME, request, row, _result(RENAME, row[0]))
+
+
 def _identity_row(db, identity, version):
     """Resolve the live name only when the object's content version matches."""
     row = db.execute(
@@ -614,10 +674,11 @@ def graph_stat(store, path):
         return False, len(row[1])
 
 
-def _require_flat_graph(db):
-    """Reject flat snapshot operations when they would lose directory data."""
-    if db.execute("SELECT 1 FROM graph_directory LIMIT 1").fetchone():
-        raise ValueError("this operation requires a flat native store")
+def _read_tree(db):
+    """Read the visible files and explicit directory paths from one snapshot."""
+    files = dict(db.execute("SELECT name, contents FROM node_visible"))
+    directories = {row[0] for row in db.execute("SELECT path FROM graph_directory")}
+    return files, directories
 
 
 def _record_receipt(db, operation, request_key, generation):
@@ -664,15 +725,12 @@ def _record_commit_event(db, operation, kind, generation, request):
     )
 
 
-def _merge_node(db, name, base, candidate, operation):
-    """Apply one three-way decision under the target writer lock."""
+def _apply_tree_file(db, name, candidate, operation):
+    """Apply a prevalidated file difference under the target writer lock."""
     node = _node_row(db, name)
     current = None if node is None else node[1]
-    choice = _merge_choice(candidate == base, current == base, candidate == current)
-    if choice == -1:
-        raise GenerationConflict(f"branch conflict at {name}")
-    if choice == 0:
-        return False
+    if current == candidate:
+        return
     expected = 0 if node is None else node[0]
     kind = DELETE if candidate is None else CREATE if node is None else REPLACE
     request = NodeRequest(name, expected=expected, contents=candidate)
@@ -680,7 +738,63 @@ def _merge_node(db, name, base, candidate, operation):
     generation = _result(kind, expected)
     _mutate(db, kind, request, node, generation)
     _record_commit_event(db, operation, kind, generation, request)
-    return True
+
+
+def _tree_entries(files, directories):
+    """Represent a directory by a marker distinct from bytes and absence."""
+    return {**dict.fromkeys(directories, True), **files}
+
+
+def _validate_tree(entries):
+    """Reject file/directory conflicts and orphaned descendants."""
+    for path in entries:
+        validate_graph_path(path)
+        parent = path.rpartition("/")[0]
+        if parent and entries.get(parent) is not True:
+            raise GenerationConflict(f"branch conflict at {path}: missing directory {parent}")
+
+
+def _merge_tree(base, current, branch):
+    """Compute a three-way tree merge and validate the resulting structure."""
+    merged = {}
+    for path in base.keys() | current.keys() | branch.keys():
+        initial, target, candidate = base.get(path), current.get(path), branch.get(path)
+        choice = _merge_choice(candidate == initial, target == initial, candidate == target)
+        if choice == -1:
+            raise GenerationConflict(f"branch conflict at {path}")
+        value = candidate if choice == 1 else target
+        if value is not None:
+            merged[path] = value
+    _validate_tree(merged)
+    return merged
+
+
+def _apply_tree(db, current, desired):
+    """Apply a valid tree from leaves upward, then add directories before files."""
+    changes = {path for path in current.keys() | desired.keys()
+               if current.get(path) != desired.get(path)}
+    operation = uuid.uuid4().hex
+    _remove_tree_entries(db, current, desired, changes, operation)
+    for index, path in enumerate(sorted(changes)):
+        if path not in desired:
+            continue
+        event = f"{operation}:add:{index}"
+        if desired[path] is True:
+            _change_directory(db, event, NamespaceRequest(MKDIR, path, None, False))
+        else:
+            _apply_tree_file(db, path, desired[path], event)
+    return len(changes)
+
+
+def _remove_tree_entries(db, current, desired, changes, operation):
+    """Remove obsolete entries after their descendants have been removed."""
+    for index, path in enumerate(sorted(changes, reverse=True)):
+        before, after = current.get(path), desired.get(path)
+        event = f"{operation}:remove:{index}"
+        if before is True:
+            _change_directory(db, event, NamespaceRequest(RMDIR, path, None, False))
+        elif before is not None and (after is None or after is True):
+            _apply_tree_file(db, path, None, event)
 
 
 def encode_projection(entries):
@@ -692,14 +806,71 @@ def encode_projection(entries):
     ).encode("utf-8") + b"\n"
     if len(manifest) > 1024 * 1024:
         raise ValueError("projection manifest exceeds 1 MiB")
+    if any(len(entry[0].encode("utf-8")) >= 4096 for entry in entries):
+        raise ValueError("projection path exceeds Linux path limit")
     return manifest
 
 
-def encode_native_view(rows):
+def encode_native_view(rows, directories=()):
     """Build a bounded read-only manifest from one set of native objects."""
-    if any(len(name.encode("utf-8")) > 255 for name, _ in rows):
-        raise ValueError("projection names must fit one Linux path component")
-    return encode_projection([[f"/{name}", "hex", contents.hex()] for name, contents in rows])
+    entries = _tree_entries(dict(rows), directories)
+    _validate_tree(entries)
+    return encode_projection([
+        [f"/{name}"] if value is True else [f"/{name}", "hex", value.hex()]
+        for name, value in sorted(entries.items())
+    ])
+
+
+def _decode_native_view(manifest):
+    """Decode and validate a retained native manifest before restoring it."""
+    entries = {}
+    for path, *fields in json.loads(manifest):
+        if not path.startswith("/") or path[1:] in entries:
+            raise ValueError("invalid or duplicate snapshot path")
+        entries[path[1:]] = _decode_tree_entry(fields)
+    _validate_tree(entries)
+    return entries
+
+
+def _decode_tree_entry(fields):
+    """Return a directory marker or exact native bytes from one manifest entry."""
+    if not fields:
+        return True
+    if len(fields) == 2 and fields[0] == "hex":
+        contents = bytes.fromhex(fields[1])
+        if len(contents) > MAX_NODE_BYTES:
+            raise ValueError("snapshot file exceeds native size limit")
+        return contents
+    raise ValueError("snapshot contains a non-native entry")
+
+
+def _encode_tree_snapshot(db):
+    """Apply the manifest bounds before materializing a native tree."""
+    rows = db.execute("SELECT name, contents FROM node_visible LIMIT 256").fetchall()
+    directories = [row[0] for row in db.execute("SELECT path FROM graph_directory LIMIT 256")]
+    return encode_native_view(rows, directories)
+
+
+def _branch_trees(db, base, edited):
+    """Load directory bases while accepting older branches with flat history."""
+    has_tree = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_directory'"
+    ).fetchone()
+    if not has_tree:
+        return base, edited
+    directories = [row[0] for row in db.execute("SELECT path FROM graph_directory")]
+    has_baseline = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_directory_baseline'"
+    ).fetchone()
+    if has_baseline and db.execute("SELECT 1 FROM graph_directory_baseline").fetchone():
+        initial = [row[0] for row in db.execute("SELECT path FROM graph_directory_base")]
+    else:
+        if directories or any("/" in name for name in base):
+            raise ValueError("refork the legacy nested branch to establish a directory baseline")
+        initial = []
+    return _tree_entries(base, initial), _tree_entries(edited, directories)
+
+
 
 
 def _insert_view(db, name, manifest):
@@ -908,14 +1079,11 @@ class Views:
         """Attach view management to one initialized native node store."""
         self.path = Storage(path).path
 
-    def projection_rows(self, limit):
-        """Return at most limit nodes and their bytes in one SQLite snapshot."""
+    def projection(self):
+        """Export the visible native tree from one read snapshot."""
         with closing(_connect(self.path)) as db:
             db.execute("BEGIN")
-            _require_flat_graph(db)
-            return db.execute(
-                "SELECT name, contents FROM node_visible ORDER BY name LIMIT ?", (limit,)
-            ).fetchall()
+            return _encode_tree_snapshot(db)
 
     def save_view(self, name, manifest):
         """Publish one immutable snapshot without overwriting an older name."""
@@ -1004,6 +1172,8 @@ class Views:
             db.executemany("INSERT INTO node_branch_base VALUES (?, ?)", rows)
             db.executemany("INSERT INTO graph_directory VALUES (?)",
                            source.execute("SELECT path FROM graph_directory"))
+            db.execute("INSERT INTO graph_directory_baseline VALUES (1)")
+            db.execute("INSERT INTO graph_directory_base SELECT path FROM graph_directory")
 
     def merge(self, branch_path):
         """Merge disjoint branch changes atomically and reject conflicting names."""
@@ -1011,7 +1181,6 @@ class Views:
             raise ValueError("branch database not found")
         with closing(_connect(branch_path)) as branch, closing(_connect(self.path)) as db, db:
             branch.execute("BEGIN")
-            _require_flat_graph(branch)
             source = branch.execute("SELECT source FROM node_branch").fetchone()
             if source != (str(Path(self.path).resolve()),):
                 raise ValueError("branch belongs to a different source")
@@ -1023,34 +1192,18 @@ class Views:
                 "SELECT name, contents FROM node"
             )
             edited = dict(branch.execute(query))
+            base, edited = _branch_trees(branch, base, edited)
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
-            _require_flat_graph(db)
-            operation = uuid.uuid4().hex
-            return sum(
-                _merge_node(db, name, base.get(name), edited.get(name), f"{operation}:{index}")
-                for index, name in enumerate(sorted(base.keys() | edited.keys()))
-            )
+            current = _tree_entries(*_read_tree(db))
+            return _apply_tree(db, current, _merge_tree(base, current, edited))
 
     def restore(self, name, retain_as):
         """Restore one native snapshot and retain the prior head atomically."""
         validate_name(retain_as)
-        desired = {}
-        for path, codec, encoded in json.loads(self.saved_view(name)):
-            if codec != "hex" or not path.startswith("/"):
-                raise ValueError("snapshot contains a non-native entry")
-            node = validate_name(path[1:])
-            if node in desired:
-                raise ValueError("snapshot contains a duplicate name")
-            desired[node] = bytes.fromhex(encoded)
+        desired = _decode_native_view(self.saved_view(name))
         with closing(_connect(self.path)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
-            _require_flat_graph(db)
-            current = dict(db.execute("SELECT name, contents FROM node_visible ORDER BY name LIMIT 256"))
-            _insert_view(db, retain_as, encode_native_view(current.items()))
-            operation = uuid.uuid4().hex
-            return sum(
-                _merge_node(db, key, current.get(key), desired.get(key), f"{operation}:{index}")
-                for index, key in enumerate(sorted(current.keys() | desired.keys()))
-            )
+            _insert_view(db, retain_as, _encode_tree_snapshot(db))
+            return _apply_tree(db, _tree_entries(*_read_tree(db)), desired)

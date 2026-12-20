@@ -12,7 +12,6 @@ from workspace_nodes import (
     GenerationConflict,
     Storage,
     Views,
-    encode_native_view,
     encode_projection,
 )
 
@@ -60,7 +59,7 @@ def print_snapshot(store, name):
 
 def export_view(store):
     """Serialize a coherent node snapshot as a bounded projection manifest."""
-    return encode_native_view(store.projection_rows(256))
+    return store.projection()
 
 
 def export_history(store):

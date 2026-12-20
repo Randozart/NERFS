@@ -121,6 +121,13 @@ def check_tree_move(work):
     events = Views("/branch.sqlite").commit_events()
     assert [row[2] for row in events[-7:]] == [MKDIR, MKDIR, CREATE, REPLACE, RENAME, REPLACE, RMDIR]
     assert events[-3][4:] == ("incoming/note", "project/note")
+    with target.open("r+b", buffering=0) as writer:
+        renamed = work / "renamed"
+        project.rename(renamed)
+        writer.write(b"tree!!")
+        os.fsync(writer.fileno())
+    assert not project.exists()
+    assert (renamed / "note").read_bytes() == b"tree!!"
 
 
 if __name__ == "__main__":

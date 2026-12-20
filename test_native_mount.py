@@ -22,6 +22,25 @@ from workspace_nodes import (
 class NativeMountTests(unittest.TestCase):
     """Check durable native replies and strict separation from proposal commands."""
 
+    def test_move_directory_keeps_open_identity_and_rejects_cycles(self):
+        """A subtree moves atomically, carrying opened file identities."""
+        with tempfile.TemporaryDirectory() as directory:
+            store = Storage(Path(directory) / "native.sqlite")
+            handles = GraphObjects(store.path)
+            store.graph_namespace("a", NamespaceRequest(MKDIR, "a", None, False))
+            store.graph_namespace("sub", NamespaceRequest(MKDIR, "a/sub", None, False))
+            store.graph_namespace("file", NamespaceRequest(CREATE, "a/sub/note", None, False))
+            identity, version, *_ = handles.graph_open("a/sub/note")
+            with self.assertRaisesRegex(ValueError, "into itself"):
+                store.graph_namespace("cycle", NamespaceRequest(RENAME, "a", "a/sub/move", False))
+            self.assertEqual(handles.graph_open("a/sub/note")[:2], (identity, version))
+            views = Views(store.path)
+            views.enable_commit_events()
+            store.graph_namespace("move", NamespaceRequest(RENAME, "a", "renamed", False))
+            self.assertEqual(len(views.commit_events()), 1)
+            self.assertEqual(handles.graph_open("renamed/sub/note")[:2], (identity, version))
+            self.assertEqual(handles.graph_commit("write", identity, version, b"moved"), 3)
+
     def test_graph_identity_survives_move_and_rejects_replaced_target(self):
         """A moved handle resolves the new path and an overwritten ID becomes stale."""
         with tempfile.TemporaryDirectory() as directory:

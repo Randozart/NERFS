@@ -123,12 +123,12 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
         python3 -u -B /usr/bin/smoke_graph_write.py
         if [ -x /usr/bin/vim ]; then
             echo "Checking Vim backup and save"
-            printf 'original\n' | dd of=/mnt-graph/work/project/vim-note conv=fsync
+            printf 'original\n' | dd of=/mnt-graph/work/renamed/vim-note conv=fsync
             TERM=dumb vim -Nu NONE -i NONE -n -es -V1 \
                 -c 'set backup writebackup backupcopy=no fsync backupskip=' \
-                -c 'call setline(1, "saved by vim")' -c 'wq' /mnt-graph/work/project/vim-note </dev/null
-            test "$(cat /mnt-graph/work/project/vim-note)" = 'saved by vim'
-            test "$(cat /mnt-graph/work/project/vim-note~)" = original
+                -c 'call setline(1, "saved by vim")' -c 'wq' /mnt-graph/work/renamed/vim-note </dev/null
+            test "$(cat /mnt-graph/work/renamed/vim-note)" = 'saved by vim'
+            test "$(cat /mnt-graph/work/renamed/vim-note~)" = original
             echo
         fi
         fusermount3 -u /mnt-graph
@@ -142,10 +142,20 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
             test "$(cut -d. -f1 /proc/uptime)" -lt "$deadline"
             sleep 1
         done
-        test "$(cat /mnt-graph/work/project/note)" = 'moved!'
+        test "$(cat /mnt-graph/work/renamed/note)" = 'tree!!'
         test ! -e /mnt-graph/work/incoming
         fusermount3 -u /mnt-graph
         wait "$graph"
+        echo "Checking nested snapshot, merge and restore"
+        nerfs-nodes /branch.sqlite save-view nested
+        nerfs-nodes /branch.sqlite fork-view /tree-fork.sqlite
+        nerfs-nodes /tree-fork.sqlite create extra added /before.txt
+        nerfs-nodes /branch.sqlite merge-view /tree-fork.sqlite
+        test "$(nerfs-nodes /branch.sqlite cat added)" = before
+        nerfs-nodes /branch.sqlite restore-view nested before-restore
+        if nerfs-nodes /branch.sqlite cat added; then exit 1; fi
+        nerfs-nodes /branch.sqlite export-view --snapshot nested > /snapshot.json
+        grep -q '"/renamed/note","hex","747265652121"' /snapshot.json
     fi
     if [ -f /etc/nerfs-native-only ]; then
         echo NERFS_VM_PASSED

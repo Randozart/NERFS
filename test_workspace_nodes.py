@@ -12,6 +12,53 @@ import workspace_nodes as storage
 from workspace_nodes_console import export_history, export_view
 
 
+class TreeHistoryTests(unittest.TestCase):
+    """Verify nested snapshots and structural three-way merge."""
+
+    def setUp(self):
+        """Create a native tree with a file and an empty directory."""
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = storage.Storage(self.directory / "parent.db")
+        self.views = storage.Views(self.store.path)
+        self.change(self.store, storage.MKDIR, "project")
+        self.change(self.store, storage.MKDIR, "project/empty")
+        self.change(self.store, storage.CREATE, "project/note")
+
+    def change(self, store, kind, path, target=None):
+        """Issue a namespace operation with a fresh receipt ID."""
+        self.sequence = getattr(self, "sequence", 0) + 1
+        store.graph_namespace(str(self.sequence), storage.NamespaceRequest(kind, path, target, False))
+
+    def test_snapshot_restore_keeps_empty_directories(self):
+        """Restore paths and exact bytes while retaining the previous tree."""
+        self.views.save_view("original", export_view(self.views))
+        self.change(self.store, storage.RENAME, "project", "elsewhere")
+        self.assertEqual(self.views.restore("original", "before-restore"), 6)
+        self.assertEqual(json.loads(export_view(self.views)), [
+            ["/project"], ["/project/empty"], ["/project/note", "hex", ""],
+        ])
+        self.assertEqual(json.loads(self.views.saved_view("before-restore")), [
+            ["/elsewhere"], ["/elsewhere/empty"], ["/elsewhere/note", "hex", ""],
+        ])
+        self.assertIn(["/history/original/project/empty"], json.loads(export_history(self.views)))
+
+    def test_merge_independent_changes_then_reject_orphan(self):
+        """Disjoint children merge while directory deletion conflicts with a new child."""
+        branch_path = self.directory / "branch.db"
+        self.views.fork(branch_path)
+        branch = storage.Storage(branch_path)
+        self.change(branch, storage.CREATE, "project/branch")
+        self.change(self.store, storage.CREATE, "project/parent")
+        self.assertEqual(self.views.merge(branch_path), 1)
+        self.assertEqual(self.views.merge(branch_path), 0)
+        self.change(branch, storage.RMDIR, "project/empty")
+        self.change(self.store, storage.CREATE, "project/empty/added")
+        previous = export_view(self.views)
+        with self.assertRaisesRegex(storage.GenerationConflict, "missing directory"):
+            self.views.merge(branch_path)
+        self.assertEqual(export_view(self.views), previous)
+
+
 class SparseBranchTests(unittest.TestCase):
     """Verify inherited visibility and on-disk overlay behavior."""
 
