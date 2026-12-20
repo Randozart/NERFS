@@ -13,6 +13,47 @@ authentication, leases, auditing and incident access can be built around
 that interface. A stock file browser must be able to use NERFS with all of
 those integrations absent.
 
+## The view as the unit of configuration
+
+A view binds a graph root, traversal rules, visible objects, content
+providers, an optional writable overlay and reaction rules. A generation
+identifies a published version of that configuration. Multiple views can
+share storage while presenting different routes and contents.
+
+The proposed architecture divides responsibility as follows.
+
+| Component | Responsibility |
+| --- | --- |
+| FUSE adapter | Translate Linux requests, manage handles and return results to ordinary clients. |
+| Graph engine | Resolve named edges from the current logical location and entry route. |
+| Projection engine | Assign visible names, inode identities, metadata and exits in a view. |
+| Object store and providers | Resolve object versions to bytes and retain versions referenced by snapshots. |
+| Generation and transaction managers | Publish validated views, coordinate writes and recover committed state. |
+| Reaction engine | Match rules against operations and deliver events to external consumers. |
+
+Briev should specify the deterministic parts of resolution and rule
+evaluation. Given the same graph revision, view generation, projected
+parent, name and operation, resolution must produce the same target or
+error. If a controller varies the topology by time, condition or random
+choice, it records the resulting edges when publishing the generation.
+Replaying the walk then requires no live clock or random input.
+
+### Content providers
+
+| Source | What the client reads |
+| --- | --- |
+| Native | An object stored directly by NERFS. |
+| Backed | An object supplied by another storage system. |
+| Synthetic | Bytes declared in the view configuration. |
+| Generated | Output computed by a provider from declared inputs. |
+| Snapshot | A retained, immutable object version. |
+| Overlay | Private changes layered over a specified base version. |
+
+The first release uses synthetic content. Later providers must state how
+they keep file size, metadata and offset reads consistent. For example,
+a generated report can be materialized once per generation. A snapshot
+of a live external object requires a pinned version or a retained copy.
+
 ## Non-Euclidean navigation and synthetic surfaces
 
 A **graph** has typed objects and named edges. A **view** projects the graph
@@ -103,6 +144,78 @@ operation before bytes are returned needs a synchronous authorization
 boundary. A stack that needs durable mutation notifications will need a
 commit-coupled event contract when writes are specified. The initial
 observer provides neither guarantee.
+
+### Reaction phases
+
+The proposed rule language distinguishes three points in an operation.
+Only the **after** phase belongs to the first release. This example is
+pseudocode for the intended semantics.
+
+```text
+when {
+    before create("/incoming/*") => validate_name()
+    after read("/reports/monthly.csv", bytes_returned > 0) => emit("report-read")
+    commit create("/incoming/*") => emit("document-received")
+    commit replace("/documents/*") => snapshot()
+}
+```
+
+- **Before** runs bounded validation before admitting the operation.
+  Rejection ends the request without applying the change.
+- **After** observes an adapter outcome. The report rule can fire several
+  times during a single preview. A zero-byte EOF result does not match.
+- **Commit** binds a reaction to a durable change. Record the change and
+  its pending effect atomically. After recovery, retry pending deliveries
+  with a stable transaction and rule ID so consumers can deduplicate them.
+  A snapshot action must reference the committed version even if another
+  writer has since advanced the file.
+
+Before enabling transactional rules, specify ordering for concurrent
+commits, retry limits, failure reporting and bounds on recursive effects.
+Test a crash between committing a change and delivering its event.
+
+## Writable views and history
+
+Forking a view pins a base snapshot and starts an empty copy-on-write
+overlay. Reads consult the overlay first. A private deletion masks the
+base entry. Other views continue to read their own versions.
+
+For example, two workspaces fork the same project. One edits a report
+and the other deletes it. Each can compare its changes with the base,
+snapshot its work or discard the overlay. An explicit merge checks the
+target against the common base and reports the edit/delete conflict.
+Restoring an earlier snapshot publishes a new generation and preserves
+the version that was current before restoration.
+
+An application could browse the same project through these paths.
+
+```text
+/project/current/
+/project/history/2026-12-01/
+/project/branches/experiment/
+```
+
+The history entry names a fixed snapshot. The branch has its own overlay.
+Writable views need a contract for concurrent rename, visibility through
+held handles, storage reclamation and crash recovery. The existing
+[brokered write prototype](writes.md#mounted-node-namespace) provides
+examples of generation checks and explicit commit through `fsync`.
+
+## Development roadmap
+
+The [first acceptance slice](#first-acceptance-slice) covers phases 1–3.
+Each phase adds a testable capability to the standalone filesystem.
+
+| Phase | Deliverable | Acceptance criterion |
+| --- | --- | --- |
+| 1 | Briev graph model and configurable read-only mounts | Replay the same route through Briev and two mounted views. Compare each result with the intended projection. |
+| 2 | Synthetic files, directories and portals | Verify route-dependent exits, bounded loops, stable identities and coherent listings in a file browser. |
+| 3 | Reaction rules and external consumer | Observe matching reads and listings. Show that consumer failure leaves reads responsive and event loss measurable. |
+| 4 | Persistent writable objects | Recover committed bytes and namespace changes after restart. Exercise concurrent rename and stale writes. |
+| 5 | Copy-on-write views and snapshots | Fork, compare, discard, merge and restore. Verify sibling isolation and conflict reporting. |
+| 6 | Transactional reactions and recovery | Replay pending effects after a crash, deduplicate retries and bound reaction chains. |
+| 7 | Performance and filesystem conformance | Measure latency, throughput and memory under concurrent access. Publish the tested Linux operations and compatibility limits. |
+| 8 | Optional security integrations | Attach a controller and observer, then repeat the standalone tests with both absent. |
 
 ## First acceptance slice
 
