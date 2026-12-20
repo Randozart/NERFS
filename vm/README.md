@@ -32,6 +32,15 @@ NERFS_VM_NATIVE_ONLY=1 NERFS_VM_EDITOR=1 \
     sh vm/smoke.sh /path/to/vmlinuz "$stage/usr/bin/nerfs-mirror"
 ```
 
+Set `NERFS_VM_BENCHMARK=1` on a complete staging to measure the native
+graph during the guest run. The report is one JSON line prefixed with
+`NERFS_NATIVE_BENCHMARK`. It includes operation counts, wall throughput,
+median and p95 latency, and procfs memory samples. The same driver can
+run against an existing writable native directory with
+`python3 fuse/benchmark_native.py MOUNTPOINT/work`. It creates a private
+temporary subtree and removes it when finished. Use a disposable store
+if commit rules or retained receipts make those operations significant.
+
 The full staged run also tests the writable
 workspace mount. The broker runs under guest UID 0 and the mount and
 writer run under guest UID 1. The guest uses a temporary SQLite database. The initramfs includes the

@@ -121,6 +121,9 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
             sleep 1
         done
         python3 -u -B /usr/bin/smoke_graph_write.py
+        if [ -f /usr/bin/benchmark_native.py ]; then
+            python3 -u -B /usr/bin/benchmark_native.py /mnt-graph/work --launcher-pid "$graph"
+        fi
         if [ -x /usr/bin/vim ]; then
             echo "Checking Vim backup and save"
             printf 'original\n' | dd of=/mnt-graph/work/renamed/vim-note conv=fsync

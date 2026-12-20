@@ -61,6 +61,9 @@ stage_workspace() {
         install -m755 "$binaries/../libexec/nerfs/workspace_native_mount.py" "$root/usr/bin/nerfs-native-mount"
         install -m755 "$binaries/../libexec/nerfs/workspace_nodes_console.py" "$root/usr/bin/nerfs-nodes"
         install -m644 fuse/smoke_graph_write.py "$root/usr/bin/"
+        if [ "${NERFS_VM_BENCHMARK:-0}" = 1 ]; then
+            install -m644 fuse/benchmark_native.py "$root/usr/bin/"
+        fi
         if [ "${NERFS_VM_EDITOR:-0}" = 1 ]; then
             copy_runtime "$(command -v vim)" vim
         fi
@@ -102,6 +105,9 @@ if [ "$workspace" -eq 1 ]; then stage_workspace; fi
 if [ "${NERFS_VM_NATIVE_ONLY:-0}" = 1 ]; then
     test -x "$root/usr/bin/nerfs-native-mount"
     touch "$root/etc/nerfs-native-only"
+fi
+if [ "${NERFS_VM_BENCHMARK:-0}" = 1 ]; then
+    test -f "$root/usr/bin/benchmark_native.py"
 fi
 
 (cd "$root" && find . -print0 | cpio --null -o --format=newc --owner=0:0 --quiet) > "$work/initramfs"
