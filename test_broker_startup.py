@@ -18,10 +18,12 @@ class BrokerStartupTests(unittest.TestCase):
             root = Path(directory)
             root.chmod(0o711)
             client = 1 if root.stat().st_uid != 1 else 2
-            with patch.object(workspace_broker, "Broker", side_effect=ValueError("test failure")):
-                with patch.object(workspace_broker, "listener") as listener:
-                    with self.assertRaisesRegex(ValueError, "test failure"):
-                        workspace_broker.serve(root, client)
-                    listener.assert_not_called()
+            with (
+                patch.object(workspace_broker, "Broker", side_effect=ValueError("test failure")),
+                patch.object(workspace_broker, "listener") as listener,
+                self.assertRaisesRegex(ValueError, "test failure"),
+            ):
+                workspace_broker.serve(root, client)
+            listener.assert_not_called()
             self.assertFalse((root / "operator.sock").exists())
             self.assertFalse((root / "client.sock").exists())
