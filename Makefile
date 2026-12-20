@@ -44,16 +44,16 @@ MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BIT
 
 .PHONY: projection-mount check-projection mirror workspace-mount nodes-mount native-mount check-mirror install smoke-install
 projection-mount:
-	pkg-config --exists fuse3
+	pkg-config --exists fuse3 json-c
 	mkdir -p "$(BUILD_DIR)"
 	@out=$$("$(BRIEVC)" build briev/projection.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0 && printf '%s\n' "$$out" | grep -q 'proven (5 own), .* skipped (0 own)'
 	llvm-extract --recursive --func=projection_edge --func=projection_listed --func=projection_read --func=projection_observed --func=projection_matches "$(BUILD_DIR)/projection.ll" -o "$(BUILD_DIR)/projection.bc"
 	clang -O2 -fPIC -c "$(BUILD_DIR)/projection.bc" -o "$(BUILD_DIR)/projection.o"
 	"$(BRIEVC)" build briev/manifest.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)"
-	$(MIRROR_CC) fuse/projection.c "$(BUILD_DIR)/projection.o" "$(BUILD_DIR)/libmanifest.a" $(LDFLAGS) $(FUSE_LIBS) -lm -o "$(BUILD_DIR)/nerfs-mount"
+	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/projection.c "$(BUILD_DIR)/projection.o" "$(BUILD_DIR)/libmanifest.a" $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -lm -o "$(BUILD_DIR)/nerfs-mount"
 
 check-projection: projection-mount
-	$(MIRROR_CC) -UNDEBUG fuse/test_projection.c "$(BUILD_DIR)/projection.o" "$(BUILD_DIR)/libmanifest.a" $(LDFLAGS) $(FUSE_LIBS) -lm -o "$(BUILD_DIR)/check-projection"
+	$(MIRROR_CC) $(shell pkg-config --cflags json-c) -UNDEBUG fuse/test_projection.c "$(BUILD_DIR)/projection.o" "$(BUILD_DIR)/libmanifest.a" $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -lm -o "$(BUILD_DIR)/check-projection"
 	"$(BUILD_DIR)/check-projection"
 
 mirror: briev

@@ -34,6 +34,7 @@ class NodeRequest:
     expected: int = 0
     length: int = 0
     contents: bytes | None = None
+    revision: int | None = None
 
 
 def _library_path():
@@ -149,6 +150,16 @@ def _validate_request_types(request):
     _require_optional(request.contents, bytes, "node contents must be bytes")
 
 
+def _revision_suffix(revision):
+    """Encode an optional validated name revision for the durable receipt."""
+    if revision is None:
+        return b""
+    _require_int(revision, "revision")
+    if not 0 <= revision < (1 << 63) - 1:
+        raise ValueError("invalid graph revision")
+    return f"|revision:{revision}".encode("ascii")
+
+
 def _prepare_request(kind, operation, request):
     """Validate one request and obtain its Briev-owned canonical key."""
     if type(kind) is not int:
@@ -167,7 +178,7 @@ def _prepare_request(kind, operation, request):
     request_key = _text(pointer)
     if not request_key:
         raise ValueError("invalid node request")
-    return request_key
+    return request_key + _revision_suffix(request.revision)
 
 
 def canonical_key(kind, operation, request):
@@ -191,6 +202,10 @@ CREATE TABLE IF NOT EXISTS node_receipt (
     operation TEXT PRIMARY KEY NOT NULL,
     request_key TEXT NOT NULL,
     result_generation INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_revision (
+    name TEXT PRIMARY KEY NOT NULL,
+    revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 1)
 );
 CREATE TABLE IF NOT EXISTS node_view (
     name TEXT PRIMARY KEY NOT NULL,
@@ -391,6 +406,20 @@ def _mutate(db, kind, request, source_row, generation):
     if action is None:
         raise ValueError("invalid node transition")
     action(db, request, source_row, generation)
+    for name in (request.source, request.target) if kind == RENAME else (request.source,):
+        db.execute(
+            """INSERT INTO node_revision VALUES (?, 1)
+               ON CONFLICT(name) DO UPDATE SET revision = revision + 1""", (name,)
+        )
+
+
+def _check_revision(db, name, revision):
+    """Reject writes through a handle pinned before any mutation of its name."""
+    if revision is None:
+        return
+    row = db.execute("SELECT revision FROM node_revision WHERE name = ?", (name,)).fetchone()
+    if revision != (row[0] if row else 0):
+        raise GenerationConflict("node revision changed")
 
 
 def _record_receipt(db, operation, request_key, generation):
@@ -505,6 +534,7 @@ class Storage:
                 _require_admission(admit)
                 return replayed
             source_row = _node_row(db, request.source)
+            _check_revision(db, request.source, request.revision)
             target_exists = 0
             if kind == RENAME:
                 target_exists = 1 if _node_row(db, request.target) is not None else 0
@@ -563,6 +593,16 @@ class Storage:
         validate_name(name)
         with closing(_connect(self.path)) as db:
             return _node_row(db, name)
+
+    def graph_snapshot(self, name):
+        """Read the content and its name revision in a single SQLite snapshot."""
+        validate_name(name)
+        with closing(_connect(self.path)) as db:
+            return db.execute(
+                """SELECT generation, contents, coalesce(revision, 0)
+                   FROM node_visible LEFT JOIN node_revision USING (name) WHERE name = ?""",
+                (name,),
+            ).fetchone()
 
     def list_nodes(self):
         """Return (name, generation, byte_length) rows in name order."""

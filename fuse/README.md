@@ -317,3 +317,19 @@ read-write for the mounting user. It shares the node adapter's staged
 write semantics. Call `fsync` to commit modified file bytes. Closing a
 dirty handle without a successful sync discards its staged bytes.
 Use `nerfs-mount` for the immutable graph and history projections.
+
+To edit existing native objects through a graph, run
+`nerfs-native-mount DATABASE MOUNTPOINT --manifest view.json`. A manifest
+entry such as `["/hall/report.txt", "native", "report"]` binds a visible
+file to the native object named `report`. The same manifest can include
+synthetic files and portals. An alias declared as a portal to
+`/hall/report.txt` resolves to the same projected inode.
+
+Each open gets a private snapshot. A successful `fsync` publishes that
+handle's changes to the chosen database. Fresh opens through either path
+see the committed bytes. An intervening write, delete, or rename causes
+a stale handle's commit to fail with `ESTALE`. Commit rules match the
+native object name. The graph's directory entries are fixed at mount time.
+The native file size limit is 4096 bytes. Append mode and synchronous-open
+flags are unsupported. Use a file opened for writing and call `fsync`
+explicitly. A dirty close reports an error and discards uncommitted bytes.

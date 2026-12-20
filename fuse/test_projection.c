@@ -122,7 +122,7 @@ int main(void) {
         "[[\"/hall/..\"]]", "[[\"//bad\"]]", "[[\"/hall/\"]]",
         "[[\"/bad\\u0000x\"]]", "[[\"/invalid\",null]]", "{}",
         "[[\"/trailing\"]] false", "[[\"/badhex\",\"hex\",\"0g\"]]",
-        "[[\"/oddhex\",\"hex\",\"a\"]]"
+        "[[\"/oddhex\",\"hex\",\"a\"]]", "[[\"/native\",\"native\",\"report\"]]"
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
         assert(parse_manifest(invalid[i]) == -1);
@@ -143,5 +143,9 @@ int main(void) {
     assert(link[0] == 0 && (unsigned char)link[1] == 255);
     check_events();
     check_rules();
+    native_endpoint = "/unused";
+    assert(parse_manifest("[[\"/bad-native\",\"native\",\"other/report\"]]") == -1);
+    assert(parse_manifest("[[\"/native\",\"native\",\"report\"]]") == 0);
+    assert(nodes[lookup("/native") - 1].kind == NATIVE);
     return 0;
 }

@@ -7,11 +7,36 @@ import unittest
 from pathlib import Path
 
 from workspace_native_mount import reply_for
-from workspace_nodes import Storage
+from workspace_nodes import Storage, Views
 
 
 class NativeMountTests(unittest.TestCase):
     """Check durable native replies and strict separation from proposal commands."""
+
+    def test_graph_write_rejects_recreated_file_and_records_one_event(self):
+        """Check name revision, receipt replay and commit delivery across transactions."""
+        with tempfile.TemporaryDirectory() as directory:
+            store = Storage(Path(directory) / "native.sqlite")
+            store.create("initial", "note", b"before")
+            initial = store.graph_snapshot("note")
+            store.delete("delete", "note", 1)
+            store.create("recreate", "note", b"recreated")
+            views = Views(store.path)
+            views.enable_commit_events()
+            request = {
+                "command": "graph_replace", "operation": "stale", "source": "note",
+                "expected": 1, "revision": initial[2], "contents": "616263",
+            }
+            self.assertEqual(json.loads(reply_for(store, json.dumps(request).encode())),
+                             {"error": "conflict"})
+            current = store.graph_snapshot("note")
+            request.update(operation="write", revision=current[2])
+            packet = json.dumps(request).encode()
+            expected = {"generation": 2, "revision": current[2] + 1}
+            self.assertEqual(json.loads(reply_for(store, packet)), expected)
+            self.assertEqual(json.loads(reply_for(store, packet)), expected)
+            self.assertEqual(store.snapshot("note"), (2, b"abc"))
+            self.assertEqual(len(views.commit_events()), 1)
 
     def test_native_mutation_and_generation_conflict(self):
         """Apply and replay a mutation without starting an approval broker."""

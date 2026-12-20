@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "projection_native.h"
 
 #define MAX_NODES 256
 #define MAX_MANIFEST (1024 * 1024)
@@ -26,7 +27,7 @@ extern int64_t projection_observed(int64_t mask, int64_t operation);
 extern int64_t projection_matches(int64_t operation, int64_t expected, int64_t inode,
                                   int64_t target, int64_t result, int64_t outcome);
 
-enum node_kind { DIRECTORY, FILE_NODE, PORTAL };
+enum node_kind { DIRECTORY, FILE_NODE, PORTAL, NATIVE };
 
 struct node {
     const char *path;
@@ -139,7 +140,7 @@ static int64_t add_node(int64_t path_address, int64_t path_size,
     const char *text = (const char *)(intptr_t)text_address;
     size_t path_length = path_size;
     size_t text_length = text_size;
-    if (lookup(path)) return -1;
+    if ((kind == NATIVE && !native_endpoint) || lookup(path)) return -1;
     if (count >= MAX_NODES || text_length > MAX_MANIFEST ||
         path_length + text_length + 2 > sizeof(strings) - strings_used) return -1;
 
@@ -190,8 +191,9 @@ static int render_portal(size_t index) {
 // Invoke the Briev export with its per-call state and synchronous entry callback.
 static int parse_manifest(const char *text) {
     int64_t state = 0;
+    size_t first = count;
     if (projection_manifest(&state, (intptr_t)text, add_node)) return -1;
-    for (size_t i = 1; i < count; ++i)
+    for (size_t i = first; i < count; ++i)
         if (nodes[i].kind == PORTAL && render_portal(i)) return -1;
     return 0;
 }
@@ -214,7 +216,8 @@ static void metadata(size_t inode, struct stat *st) {
     const struct node *node = &nodes[inode - 1];
     *st = (struct stat){
         .st_ino = inode, .st_mode = node->kind == DIRECTORY ? S_IFDIR | 0555 :
-                                   node->kind == PORTAL ? S_IFLNK | 0777 : S_IFREG | 0444,
+                     node->kind == PORTAL ? S_IFLNK | 0777 :
+                     S_IFREG | (node->kind == NATIVE ? 0600 : 0444),
         .st_nlink = node->kind == DIRECTORY ? 2 : 1, .st_uid = getuid(), .st_gid = getgid(),
         .st_size = (off_t)node->length, .st_blksize = 4096,
         .st_blocks = (blkcnt_t)((node->length + 511) / 512)
@@ -224,12 +227,46 @@ static void metadata(size_t inode, struct stat *st) {
             if (nodes[i].parent == inode && nodes[i].kind == DIRECTORY) ++st->st_nlink;
 }
 
+// Ordinary immutable handles are small inode numbers; native handles own snapshots.
+static struct native_handle *native_of(struct fuse_file_info *fi) {
+    return fi && fi->fh > MAX_NODES ? (struct native_handle *)(uintptr_t)fi->fh : NULL;
+}
+
 // Resolve a pathname to metadata, including negative lookup outcomes.
 static int attributes(const char *path, struct stat *st, struct fuse_file_info *fi) {
-    size_t inode = fi && fi->fh ? fi->fh : lookup(path);
+    struct native_handle *handle = native_of(fi);
+    size_t inode = handle ? handle->inode : fi && fi->fh ? fi->fh : lookup(path);
     if (!inode) return observed(RESOLVE, 0, -ENOENT);
     metadata(inode, st);
+    if (nodes[inode - 1].kind == NATIVE) {
+        struct native_handle snapshot;
+        if (!handle) {
+            int result = native_fetch(nodes[inode - 1].content, &snapshot);
+            if (result) return observed(RESOLVE, inode, result);
+            handle = &snapshot;
+        }
+        st->st_size = handle->data.size;
+        st->st_blocks = (handle->data.size + 511) / 512;
+    }
     return observed(RESOLVE, inode, 0);
+}
+
+// Pin one generation and byte buffer for the lifetime of a native open.
+static int open_native(size_t inode, struct fuse_file_info *fi) {
+    if (fi->flags & (O_APPEND | O_SYNC)) return -EOPNOTSUPP;
+    struct native_handle *handle = calloc(1, sizeof(*handle));
+    if (!handle) return -ENOMEM;
+    int result = native_fetch(nodes[inode - 1].content, handle);
+    if (result) {
+        free(handle);
+        return result;
+    }
+    handle->inode = inode;
+    handle->writable = (fi->flags & O_ACCMODE) != O_RDONLY;
+    if (handle->writable && (fi->flags & O_TRUNC)) native_resize(handle, 0);
+    fi->fh = (uintptr_t)handle;
+    fi->direct_io = 1;
+    return 0;
 }
 
 // Preserve listing offsets even if the caller's buffer fills.
@@ -258,6 +295,7 @@ static int entries(const char *path, void *out, fuse_fill_dir_t fill, off_t off,
 static int open_file(const char *path, struct fuse_file_info *fi) {
     size_t inode = lookup(path);
     if (!inode) return observed(OPEN, 0, -ENOENT);
+    if (nodes[inode - 1].kind == NATIVE) return observed(OPEN, inode, open_native(inode, fi));
     if (nodes[inode - 1].kind != FILE_NODE)
         return observed(OPEN, inode, nodes[inode - 1].kind == DIRECTORY ? -EISDIR : -ELOOP);
     if ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_APPEND | O_TRUNC)))
@@ -282,43 +320,121 @@ static int read_link(const char *path, char *out, size_t size) {
 static int read_file(const char *path, char *out, size_t size, off_t off,
                      struct fuse_file_info *fi) {
     (void)path;
-    const struct node *node = &nodes[fi->fh - 1];
-    if (off < 0) return observed(READ, fi->fh, -EINVAL);
-    size_t available = projection_read(node->length, off, size > MAX_MANIFEST ? MAX_MANIFEST : size);
-    if (available) memcpy(out, node->content + off, available);
-    return observed(READ, fi->fh, (int)available);
+    struct native_handle *handle = native_of(fi);
+    size_t inode = handle ? handle->inode : fi->fh;
+    const struct node *node = &nodes[inode - 1];
+    const void *bytes = handle ? (const void *)handle->data.bytes : node->content;
+    size_t length = handle ? handle->data.size : node->length;
+    if (off < 0) return observed(READ, inode, -EINVAL);
+    size_t available = projection_read(length, off, size > MAX_MANIFEST ? MAX_MANIFEST : size);
+    if (available) memcpy(out, (const char *)bytes + off, available);
+    return observed(READ, inode, (int)available);
+}
+
+// Stage bounded positioned writes; native mounts serve callbacks serially.
+static int write_file(const char *path, const char *data, size_t size, off_t offset,
+                      struct fuse_file_info *fi) {
+    (void)path;
+    struct native_handle *handle = native_of(fi);
+    if (!handle) return -EROFS;
+    if (!handle->writable) return -EBADF;
+    if (handle->failed) return handle->failed;
+    if (offset < 0 || offset > NODE_RPC_MAX_BYTES ||
+        size > NODE_RPC_MAX_BYTES - (size_t)offset) return -EFBIG;
+    if (size) {
+        if ((size_t)offset + size > handle->data.size) native_resize(handle, offset + size);
+        memcpy(handle->data.bytes + offset, data, size);
+        handle->dirty = 1;
+    }
+    return (int)size;
+}
+
+// Truncate only through an existing writable native handle.
+static int truncate_file(const char *path, off_t size, struct fuse_file_info *fi) {
+    struct native_handle *handle = native_of(fi);
+    if (!handle) {
+        size_t inode = path ? lookup(path) : 0;
+        return inode && nodes[inode - 1].kind == NATIVE ? -EOPNOTSUPP : -EROFS;
+    }
+    if (!handle->writable) return -EBADF;
+    if (handle->failed) return handle->failed;
+    if (size < 0 || size > NODE_RPC_MAX_BYTES) return -EFBIG;
+    native_resize(handle, size);
+    return 0;
+}
+
+// A successful sync advances the handle; a failed commit requires reopening.
+static int sync_file(const char *path, int datasync, struct fuse_file_info *fi) {
+    (void)path;
+    (void)datasync;
+    struct native_handle *handle = native_of(fi);
+    if (!handle) return 0;
+    if (handle->dirty && !handle->failed) {
+        handle->failed = native_commit(nodes[handle->inode - 1].content, handle);
+        if (!handle->failed) handle->dirty = 0;
+    }
+    return handle->failed;
+}
+
+// Closing an uncommitted handle reports failure and discards its buffer.
+static int flush_file(const char *path, struct fuse_file_info *fi) {
+    (void)path;
+    struct native_handle *handle = native_of(fi);
+    if (!handle) return 0;
+    return handle->failed ? handle->failed : handle->dirty ? -EIO : 0;
+}
+
+// Free any staged bytes on last close.
+static int release_file(const char *path, struct fuse_file_info *fi) {
+    (void)path;
+    free(native_of(fi));
+    return 0;
 }
 
 // Publish projected inode numbers through stat and directory enumeration.
 static void *initialize(struct fuse_conn_info *connection, struct fuse_config *config) {
-    (void)connection;
     config->use_ino = 1;
+    if (native_endpoint) {
+        config->attr_timeout = config->entry_timeout = config->negative_timeout = 0;
+        connection->want |= connection->capable & FUSE_CAP_ATOMIC_O_TRUNC;
+    }
     return NULL;
 }
 
 // Validate before publishing a foreground owner-only mount.
 int main(int argc, char **argv) {
-    int with_rules = argc == 6 && !strcmp(argv[3], "--rules");
-    if ((argc != 3 && argc != 5 && !with_rules) || !argv[2][0] || argv[2][0] == '-') {
-        fprintf(stderr, "Usage: nerfs-mount MANIFEST MOUNTPOINT [EVENT_FD EVENT_MASK | --rules RULES EVENT_FD]\n");
+    int start = 3;
+    if (argc >= 5 && !strcmp(argv[3], "--native")) {
+        native_endpoint = argv[4];
+        start = 5;
+    }
+    int extra = argc - start;
+    int with_rules = extra == 3 && !strcmp(argv[start], "--rules");
+    if ((extra != 0 && extra != 2 && !with_rules) || !argv[2][0] || argv[2][0] == '-') {
+        fprintf(stderr, "Usage: nerfs-mount MANIFEST MOUNTPOINT [--native SOCKET] "
+                        "[EVENT_FD EVENT_MASK | --rules RULES EVENT_FD]\n");
         return 2;
     }
     if (load_configuration(argv[1], parse_manifest)) {
         fprintf(stderr, "Invalid NERFS projection manifest\n");
         return 2;
     }
-    if ((with_rules && (load_configuration(argv[4], parse_rules) || configure_events(argv[5], NULL))) ||
-        (argc == 5 && configure_events(argv[3], argv[4]))) {
+    if ((with_rules && (load_configuration(argv[start + 1], parse_rules) ||
+                        configure_events(argv[start + 2], NULL))) ||
+        (extra == 2 && configure_events(argv[start], argv[start + 1]))) {
         fputs("Invalid NERFS observer configuration\n", stderr);
         return 2;
     }
     const struct fuse_operations ops = {
         .init = initialize, .getattr = attributes, .readdir = entries,
-        .open = open_file, .read = read_file, .readlink = read_link
+        .open = open_file, .read = read_file, .readlink = read_link,
+        .write = write_file, .truncate = truncate_file, .fsync = sync_file,
+        .flush = flush_file, .release = release_file
     };
-    char *args[] = {argv[0], "-f", "-o", "ro,nosuid,nodev,noexec,default_permissions",
-                    argv[2], event_fd < 0 ? NULL : "-s", NULL};
-    int result = fuse_main(event_fd < 0 ? 5 : 6, args, &ops, NULL);
+    char *options = native_endpoint ? "nosuid,nodev,noexec,default_permissions" :
+                                      "ro,nosuid,nodev,noexec,default_permissions";
+    char *args[] = {argv[0], "-f", "-o", options, argv[2], "-s", NULL};
+    int result = fuse_main(native_endpoint || event_fd >= 0 ? 6 : 5, args, &ops, NULL);
     if (event_drops) fprintf(stderr, "NERFS observer dropped %" PRIu64 " events\n", event_drops);
     return result;
 }

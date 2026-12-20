@@ -42,7 +42,35 @@ def dispatch(store, request):
     if command == "native_mutation":
         proposal = rpc.parse_node_proposal({**request, "command": "node_propose"})
         return {"generation": rpc.apply_node_proposal(store, proposal)}
+    if command == "graph_snapshot":
+        return graph_snapshot(store, request)
+    if command == "graph_replace":
+        return graph_replace(store, request)
     raise ValueError("invalid native node command")
+
+
+def graph_snapshot(store, request):
+    """Read a named object and revision for a graph handle."""
+    if set(request) != {"command", "name"}:
+        raise ValueError("invalid graph snapshot request")
+    row = store.graph_snapshot(request["name"])
+    if row is None:
+        raise LookupError("node not found")
+    generation, contents, revision = row
+    return {"generation": generation, "contents": contents.hex(), "revision": revision}
+
+
+def graph_replace(store, request):
+    """Commit through a revision-pinned graph handle."""
+    fields = {**request, "command": "node_propose", "kind": "replace"}
+    revision = fields.pop("revision", None)
+    if not isinstance(revision, int) or isinstance(revision, bool) or not 0 <= revision < (1 << 63) - 1:
+        raise ValueError("invalid graph revision")
+    proposal = rpc.parse_node_proposal(fields)
+    change = nodes.NodeRequest(proposal.source, expected=proposal.expected,
+                               contents=proposal.contents, revision=revision)
+    generation = store.apply(nodes.REPLACE, proposal.operation, change)
+    return {"generation": generation, "revision": revision + 1}
 
 
 def reply_for(store, packet):
@@ -82,7 +110,7 @@ def serve_connection(store, connection):
         return
 
 
-def serve_mount(store, mountpoint, adapter):
+def serve_mount(store, mountpoint, adapter, manifest=None):
     """Keep the private socket alive exactly as long as the adapter."""
     with tempfile.TemporaryDirectory(prefix="nerfs-native-") as directory, socket.socket(
         socket.AF_UNIX, socket.SOCK_SEQPACKET
@@ -93,7 +121,10 @@ def serve_mount(store, mountpoint, adapter):
         listener.settimeout(0.25)
         environment = os.environ.copy()
         environment.pop("NERFS_SESSION_TOKEN_FD", None)
-        with subprocess.Popen([adapter, endpoint, mountpoint], env=environment) as process:
+        command = [adapter, endpoint, mountpoint]
+        if manifest is not None:
+            command = [adapter, manifest, mountpoint, "--native", endpoint]
+        with subprocess.Popen(command, env=environment) as process:
             try:
                 while process.poll() is None:
                     try:
@@ -122,11 +153,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     parser.add_argument("mountpoint", type=Path)
+    parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
     adapter = Path(__file__).resolve().with_name("nerfs-native-adapter")
+    if args.manifest is not None:
+        adapter = adapter.parent.parent.parent / "bin" / "nerfs-mount"
+        if not adapter.is_file():
+            adapter = Path(__file__).resolve().with_name("nerfs-mount")
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        raise SystemExit(serve_mount(nodes.Storage(args.database.resolve()), args.mountpoint, adapter))
+        store = nodes.Storage(args.database.resolve())
+        raise SystemExit(serve_mount(store, args.mountpoint, adapter, args.manifest))
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except (OSError, sqlite3.Error, ValueError) as error:

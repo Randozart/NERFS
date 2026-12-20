@@ -60,6 +60,7 @@ stage_workspace() {
         copy_runtime "$binaries/../libexec/nerfs/nerfs-native-adapter" nerfs-native-adapter
         install -m755 "$binaries/../libexec/nerfs/workspace_native_mount.py" "$root/usr/bin/nerfs-native-mount"
         install -m755 "$binaries/../libexec/nerfs/workspace_nodes_console.py" "$root/usr/bin/nerfs-nodes"
+        install -m644 fuse/smoke_graph_write.py "$root/usr/bin/"
     fi
     install -m4755 "$(command -v fusermount3)" "$root/usr/bin/fusermount3"
     for module in workspace_policy.py workspace_scope.py workspace_broker.py workspace_client.py workspace_record.py workspace_audit.py workspace_nodes.py workspace_nodes_rpc.py workspace_origin.py workspace_trust.py workspace_trust_cli.py workspace_audit_cli.py workspace_access.py workspace_session_binding.py workspace_seccomp.py workspace_isolation.py workspace_session.py; do
@@ -95,6 +96,10 @@ stage_workspace() {
     touch "$root/etc/nerfs-workspace-smoke"
 }
 if [ "$workspace" -eq 1 ]; then stage_workspace; fi
+if [ "${NERFS_VM_NATIVE_ONLY:-0}" = 1 ]; then
+    test -x "$root/usr/bin/nerfs-native-mount"
+    touch "$root/etc/nerfs-native-only"
+fi
 
 (cd "$root" && find . -print0 | cpio --null -o --format=newc --owner=0:0 --quiet) > "$work/initramfs"
 gzip "$work/initramfs"

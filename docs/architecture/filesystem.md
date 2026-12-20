@@ -210,13 +210,14 @@ examples of generation checks and explicit commit through `fsync`.
 The [first acceptance slice](#first-acceptance-slice) covers phases 1–3.
 Each phase adds a testable capability to the standalone filesystem.
 
-The current standalone mount supports immutable projections, relative
-portals and nonblocking callback delivery. Native storage supports
+The current standalone mount supports fixed graph projections, relative
+portals and nonblocking callback delivery. Graph entries can bind to
+existing writable native files. Native storage supports
 binary snapshot export, retained history, branch-local copy-on-write and atomic
 three-way merge and restore through the node console. Its commit feed stores
-pending delivery in the same transaction as the mutation. Standalone
-mounted writes across arbitrary graph views, sharing base bytes across databases, declarative reaction
-actions, graphical file-manager acceptance and performance measurements
+pending delivery in the same transaction as the mutation. Mounted
+namespace mutations, sharing base bytes across databases, declarative
+reaction actions, graphical file-manager acceptance and performance measurements
 remain open. [Filesystem usage](../../fuse/README.md#configurable-read-only-projections)
 
 | Phase | Deliverable | Acceptance criterion |
