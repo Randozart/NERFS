@@ -2,6 +2,7 @@
 """SQLite adapter for Briev-owned multi-node synthetic storage policy."""
 
 import ctypes
+import json
 import os
 import sqlite3
 import uuid
@@ -413,6 +414,35 @@ def _merge_node(db, name, base, candidate, operation):
     return True
 
 
+def encode_projection(entries):
+    """Serialize a projection only when it fits the mount's input bounds."""
+    if len(entries) >= 256:
+        raise ValueError("projection supports at most 255 entries")
+    manifest = json.dumps(
+        entries, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8") + b"\n"
+    if len(manifest) > 1024 * 1024:
+        raise ValueError("projection manifest exceeds 1 MiB")
+    return manifest
+
+
+def encode_native_view(rows):
+    """Build a bounded read-only manifest from one set of native objects."""
+    if any(len(name.encode("utf-8")) > 255 for name, _ in rows):
+        raise ValueError("projection names must fit one Linux path component")
+    return encode_projection([[f"/{name}", "hex", contents.hex()] for name, contents in rows])
+
+
+def _insert_view(db, name, manifest):
+    """Retain a snapshot without overwriting an older name."""
+    cursor = db.execute(
+        "INSERT INTO node_view VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
+        (name, manifest),
+    )
+    if cursor.rowcount == 0:
+        raise ValueError("snapshot already exists")
+
+
 class Storage:
     """Transactional multi-node synthetic storage with durable receipts."""
 
@@ -516,12 +546,7 @@ class Storage:
         validate_name(name)
         with closing(_connect(self.path)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
-            cursor = db.execute(
-                "INSERT INTO node_view VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
-                (name, manifest),
-            )
-            if cursor.rowcount == 0:
-                raise ValueError("snapshot already exists")
+            _insert_view(db, name, manifest)
 
     def saved_view(self, name):
         """Return the manifest frozen under a snapshot name."""
@@ -602,6 +627,28 @@ class Storage:
             return sum(
                 _merge_node(db, name, base.get(name), edited.get(name), f"{operation}:{index}")
                 for index, name in enumerate(sorted(base.keys() | edited.keys()))
+            )
+
+    def restore(self, name, retain_as):
+        """Restore one native snapshot and retain the prior head atomically."""
+        validate_name(retain_as)
+        desired = {}
+        for path, codec, encoded in json.loads(self.saved_view(name)):
+            if codec != "hex" or not path.startswith("/"):
+                raise ValueError("snapshot contains a non-native entry")
+            node = validate_name(path[1:])
+            if node in desired:
+                raise ValueError("snapshot contains a duplicate name")
+            desired[node] = bytes.fromhex(encoded)
+        with closing(_connect(self.path)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            current = dict(db.execute("SELECT name, contents FROM node ORDER BY name LIMIT 256"))
+            _insert_view(db, retain_as, encode_native_view(current.items()))
+            operation = uuid.uuid4().hex
+            return sum(
+                _merge_node(db, key, current.get(key), desired.get(key), f"{operation}:{index}")
+                for index, key in enumerate(sorted(current.keys() | desired.keys()))
             )
 
     def receipt(self, operation):

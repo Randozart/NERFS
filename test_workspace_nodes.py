@@ -91,6 +91,23 @@ class NodeStorageTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot("a"), (2, b"two"))
         self.assertEqual(self.store.commit_events(), [])
 
+    def test_restore_keeps_the_prior_head_atomically(self):
+        """Restore an old head while preserving newer bytes under another name."""
+        self.store.create("first", "a", b"old")
+        self.store.save_view("morning", export_view(self.store))
+        self.store.replace("second", "a", 1, b"new")
+        self.store.create("third", "b", b"added")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.store.restore("morning", "morning")
+        self.assertEqual(self.store.snapshot("a"), (2, b"new"))
+        self.store.enable_commit_events()
+        self.assertEqual(self.store.restore("morning", "before-restore"), 2)
+        self.assertEqual(self.store.snapshot("a"), (3, b"old"))
+        self.assertIsNone(self.store.snapshot("b"))
+        self.assertEqual(self.store.saved_view("before-restore"),
+                         b'[["/a","hex","6e6577"],["/b","hex","6164646564"]]\n')
+        self.assertEqual(len(self.store.commit_events()), 2)
+
     def test_create_list_snapshot_and_reopen(self):
         """Create two nodes, list them and preserve state across reopen."""
         self.assertIsNone(self.store.snapshot("alpha"))

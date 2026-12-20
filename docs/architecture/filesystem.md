@@ -212,9 +212,9 @@ Each phase adds a testable capability to the standalone filesystem.
 The current standalone mount supports immutable projections, relative
 portals and nonblocking callback delivery. Native storage supports
 binary snapshot export, retained history, branch copies and atomic
-three-way merge through the node console. Its commit feed stores
+three-way merge and restore through the node console. Its commit feed stores
 pending delivery in the same transaction as the mutation. Standalone
-mounted writes, physical copy-on-write, restore, declarative reaction
+mounted writes, physical copy-on-write, declarative reaction
 actions, graphical file-manager acceptance and performance measurements
 remain open. [Filesystem usage](../../fuse/README.md#configurable-read-only-projections)
 

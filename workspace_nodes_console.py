@@ -7,7 +7,13 @@ import json
 import sys
 from pathlib import Path
 
-from workspace_nodes import MAX_NODE_BYTES, GenerationConflict, Storage
+from workspace_nodes import (
+    MAX_NODE_BYTES,
+    GenerationConflict,
+    Storage,
+    encode_native_view,
+    encode_projection,
+)
 
 
 def read_payload(path):
@@ -51,24 +57,9 @@ def print_snapshot(store, name):
     sys.stdout.buffer.write(snapshot[1])
 
 
-def encode_projection(entries):
-    """Serialize a projection only when it fits the mount's input bounds."""
-    if len(entries) >= 256:
-        raise ValueError("projection supports at most 255 entries")
-    manifest = json.dumps(
-        entries, ensure_ascii=False, separators=(",", ":"),
-    ).encode("utf-8") + b"\n"
-    if len(manifest) > 1024 * 1024:
-        raise ValueError("projection manifest exceeds 1 MiB")
-    return manifest
-
-
 def export_view(store):
     """Serialize a coherent node snapshot as a bounded projection manifest."""
-    rows = store.projection_rows(256)
-    if any(len(name.encode("utf-8")) > 255 for name, _ in rows):
-        raise ValueError("projection names must fit one Linux path component")
-    return encode_projection([[f"/{name}", "hex", contents.hex()] for name, contents in rows])
+    return encode_native_view(store.projection_rows(256))
 
 
 def export_history(store):
@@ -161,6 +152,9 @@ def arguments():
     commands.add_parser("ack-event").add_argument("sequence", type=int)
     commands.add_parser("fork-view").add_argument("branch", type=Path)
     commands.add_parser("merge-view").add_argument("branch", type=Path)
+    restore = commands.add_parser("restore-view")
+    restore.add_argument("name")
+    restore.add_argument("retain_as")
     receipt = commands.add_parser("receipt")
     receipt.add_argument("operation")
     return parser.parse_args()
@@ -177,6 +171,8 @@ def main():
             store.fork(args.branch)
         elif args.command == "merge-view":
             print(f"Merged {store.merge(args.branch)} changes.")
+        elif args.command == "restore-view":
+            print(f"Restored {store.restore(args.name, args.retain_as)} changes.")
         elif args.command in {
             "cat", "list", "receipt", "export-view", "save-view", "list-views",
             "export-history", "enable-events", "events", "ack-event",

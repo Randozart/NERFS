@@ -280,3 +280,8 @@ same view commands. `nerfs-nodes DATABASE merge-view BRANCH_DATABASE`
 uses the original fork as the base for a three-way merge. Changes are
 compared by name and bytes. A conflicting edit or deletion rolls back
 the entire merge. The branch database remains available after merging.
+
+`nerfs-nodes DATABASE restore-view SNAPSHOT RETAIN_AS` restores a
+retained native view in one transaction. It first saves the previous
+head under `RETAIN_AS` and rejects an already-used retention name.
+An existing read-only mount keeps the view it opened.
