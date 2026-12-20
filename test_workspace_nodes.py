@@ -2,6 +2,7 @@
 """Exercise Briev-owned multi-node storage policy and its SQLite adapter."""
 
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -9,6 +10,63 @@ from pathlib import Path
 
 import workspace_nodes as storage
 from workspace_nodes_console import export_history, export_view
+
+
+class SparseBranchTests(unittest.TestCase):
+    """Verify inherited visibility and on-disk overlay behavior."""
+
+    def setUp(self):
+        """Create a source database and an independent fork."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = storage.Storage(directory / "source.db")
+        self.views = storage.Views(self.source.path)
+        self.path = directory / "branch.db"
+        self.source.create("a", "a", b"alpha")
+        self.source.create("b", "b", b"beta")
+        self.views.fork(self.path)
+        self.branch = storage.Storage(self.path)
+
+    def test_only_changed_files_copy_up(self):
+        """Retain one baseline copy and persist only changed overlay bytes."""
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM node").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM node_branch_base").fetchone(), (2,))
+        self.source.replace("source-edit", "a", 1, b"elsewhere")
+        self.assertEqual(self.branch.list_nodes(), [("a", 1, 5), ("b", 1, 4)])
+        self.branch.append("append", "a", 1, b"!")
+        self.branch.rename("rename", "b", 1, "c")
+        self.branch.create("recreate", "b", b"new")
+        self.branch.delete("remove", "b", 1)
+        reopened = storage.Storage(self.path)
+        self.assertEqual(reopened.snapshot("a"), (2, b"alpha!"))
+        self.assertEqual(reopened.snapshot("c"), (2, b"beta"))
+        self.assertIsNone(reopened.snapshot("b"))
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT name FROM node ORDER BY name").fetchall(),
+                             [("a",), ("c",)])
+            self.assertEqual(db.execute("SELECT name FROM node_tombstone").fetchall(), [("b",)])
+
+    def test_fork_of_fork_uses_its_visible_snapshot(self):
+        """Export and inherit the modified projection, including its deletions."""
+        self.branch.delete("remove", "b", 1)
+        self.branch.replace("edit", "a", 1, b"changed")
+        child = self.path.with_name("child.db")
+        storage.Views(self.path).fork(child)
+        self.assertEqual(storage.Storage(child).snapshot("a"), (1, b"changed"))
+        self.assertIsNone(storage.Storage(child).snapshot("b"))
+        self.assertEqual(json.loads(export_view(storage.Views(child))),
+                         [["/a", "hex", "6368616e676564"]])
+
+    def test_legacy_branch_keeps_deleted_names_hidden(self):
+        """Reopen and merge a branch originally stored as a complete mutable copy."""
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO node SELECT name, 1, contents FROM node_branch_base")
+            db.execute("DELETE FROM node_sparse_branch")
+            db.execute("DELETE FROM node WHERE name = 'b'")
+            db.execute("DROP VIEW node_visible")
+        self.assertEqual(self.views.merge(self.path), 1)
+        self.assertIsNone(storage.Storage(self.path).snapshot("b"))
+        self.assertIsNone(self.source.snapshot("b"))
 
 
 class CommitRuleTests(unittest.TestCase):

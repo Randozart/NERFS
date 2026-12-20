@@ -180,58 +180,73 @@ def _connect(path):
     return sqlite3.connect(path, timeout=10)
 
 
+_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS node (
+    name TEXT PRIMARY KEY NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    contents BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_receipt (
+    operation TEXT PRIMARY KEY NOT NULL,
+    request_key TEXT NOT NULL,
+    result_generation INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_view (
+    name TEXT PRIMARY KEY NOT NULL,
+    manifest BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_commit_observer (
+    enabled INTEGER PRIMARY KEY CHECK (enabled = 1)
+);
+CREATE TABLE IF NOT EXISTS node_commit_rule (
+    kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 6),
+    name TEXT NOT NULL,
+    PRIMARY KEY (kind, name)
+);
+CREATE TABLE IF NOT EXISTS node_commit_event (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    operation TEXT NOT NULL UNIQUE,
+    kind INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    target TEXT
+);
+CREATE TABLE IF NOT EXISTS node_branch (
+    source TEXT PRIMARY KEY NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_branch_base (
+    name TEXT PRIMARY KEY NOT NULL,
+    contents BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node_sparse_branch (
+    enabled INTEGER PRIMARY KEY CHECK (enabled = 1)
+);
+CREATE TABLE IF NOT EXISTS node_tombstone (
+    name TEXT PRIMARY KEY NOT NULL
+);
+CREATE VIEW IF NOT EXISTS node_visible AS
+    SELECT name, generation, contents FROM node
+    UNION ALL
+    SELECT base.name, 1, base.contents
+    FROM node_branch_base AS base
+    WHERE EXISTS (SELECT 1 FROM node_sparse_branch)
+      AND NOT EXISTS (SELECT 1 FROM node WHERE name = base.name)
+      AND NOT EXISTS (SELECT 1 FROM node_tombstone WHERE name = base.name);
+COMMIT;
+"""
+
+
 def initialize(path):
-    """Create the node and durable receipt tables in a caller-owned database."""
+    """Create or upgrade the node store schema in a single transaction."""
     with closing(_connect(path)) as db:
-        db.executescript(
-            """
-            BEGIN IMMEDIATE;
-            CREATE TABLE IF NOT EXISTS node (
-                name TEXT PRIMARY KEY NOT NULL,
-                generation INTEGER NOT NULL CHECK (generation >= 1),
-                contents BLOB NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS node_receipt (
-                operation TEXT PRIMARY KEY NOT NULL,
-                request_key TEXT NOT NULL,
-                result_generation INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS node_view (
-                name TEXT PRIMARY KEY NOT NULL,
-                manifest BLOB NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS node_commit_observer (
-                enabled INTEGER PRIMARY KEY CHECK (enabled = 1)
-            );
-            CREATE TABLE IF NOT EXISTS node_commit_rule (
-                kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 6),
-                name TEXT NOT NULL,
-                PRIMARY KEY (kind, name)
-            );
-            CREATE TABLE IF NOT EXISTS node_commit_event (
-                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                operation TEXT NOT NULL UNIQUE,
-                kind INTEGER NOT NULL,
-                generation INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                target TEXT
-            );
-            CREATE TABLE IF NOT EXISTS node_branch (
-                source TEXT PRIMARY KEY NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS node_branch_base (
-                name TEXT PRIMARY KEY NOT NULL,
-                contents BLOB NOT NULL
-            );
-            COMMIT;
-            """
-        )
+        db.executescript(_SCHEMA)
 
 
 def _node_row(db, name):
     """Read one node generation and its exact bytes."""
     row = db.execute(
-        "SELECT generation, contents FROM node WHERE name = ?", (name,)
+        "SELECT generation, contents FROM node_visible WHERE name = ?", (name,)
     ).fetchone()
     if row is None:
         return None
@@ -295,11 +310,13 @@ def _insert_node(db, name, generation, contents):
 
 
 def _update_node(db, name, expected, generation, contents):
-    """Replace one node only if its expected generation still matches."""
+    """Replace an overlay row or copy an inherited row up on its first edit."""
     updated = db.execute(
-        "UPDATE node SET generation = ?, contents = ? "
-        "WHERE name = ? AND generation = ?",
-        (generation, contents, name, expected),
+        """INSERT INTO node (name, generation, contents)
+           SELECT name, ?, ? FROM node_visible WHERE name = ? AND generation = ?
+           ON CONFLICT(name) DO UPDATE SET generation = excluded.generation,
+                                           contents = excluded.contents""",
+        (generation, contents, name, expected)
     )
     if updated.rowcount != 1:
         raise GenerationConflict("node generation changed")
@@ -309,22 +326,21 @@ def _rename_node(db, request, source_row, generation):
     """Move one node atomically after Briev verified target absence."""
     contents = source_row[1]
     _insert_node(db, request.target, generation, contents)
-    removed = db.execute(
-        "DELETE FROM node WHERE name = ? AND generation = ?",
-        (request.source, request.expected),
-    )
-    if removed.rowcount != 1:
-        raise GenerationConflict("node generation changed")
+    _delete_node(db, request)
 
 
 def _delete_node(db, request):
-    """Delete one node only if its expected generation still matches."""
-    removed = db.execute(
-        "DELETE FROM node WHERE name = ? AND generation = ?",
-        (request.source, request.expected),
-    )
-    if removed.rowcount != 1:
+    """Remove a visible node and mask any inherited bytes under its name."""
+    row = _node_row(db, request.source)
+    if row is None or row[0] != request.expected:
         raise GenerationConflict("node generation changed")
+    db.execute(
+        """INSERT OR IGNORE INTO node_tombstone
+           SELECT name FROM node_branch_base
+           WHERE name = ? AND EXISTS (SELECT 1 FROM node_sparse_branch)""",
+        (request.source,),
+    )
+    db.execute("DELETE FROM node WHERE name = ?", (request.source,))
 
 
 def _apply_create(db, request, source_row, generation):
@@ -554,7 +570,7 @@ class Storage:
             return [
                 (row[0], row[1], row[2])
                 for row in db.execute(
-                    "SELECT name, generation, length(contents) FROM node ORDER BY name"
+                    "SELECT name, generation, length(contents) FROM node_visible ORDER BY name"
                 )
             ]
 
@@ -580,7 +596,7 @@ class Views:
         """Return at most limit nodes and their bytes in one SQLite snapshot."""
         with closing(_connect(self.path)) as db:
             return db.execute(
-                "SELECT name, contents FROM node ORDER BY name LIMIT ?", (limit,)
+                "SELECT name, contents FROM node_visible ORDER BY name LIMIT ?", (limit,)
             ).fetchall()
 
     def save_view(self, name, manifest):
@@ -659,10 +675,10 @@ class Views:
             ).fetchone()
             if used:
                 raise ValueError("branch destination must be an unused store")
-            rows = source.execute("SELECT name, contents FROM node").fetchall()
+            rows = source.execute("SELECT name, contents FROM node_visible")
             db.execute("INSERT INTO node_branch VALUES (?)", (str(Path(self.path).resolve()),))
+            db.execute("INSERT INTO node_sparse_branch VALUES (1)")
             db.executemany("INSERT INTO node_branch_base VALUES (?, ?)", rows)
-            db.executemany("INSERT INTO node VALUES (?, 1, ?)", rows)
 
     def merge(self, branch_path):
         """Merge disjoint branch changes atomically and reject conflicting names."""
@@ -674,7 +690,13 @@ class Views:
             if source != (str(Path(self.path).resolve()),):
                 raise ValueError("branch belongs to a different source")
             base = dict(branch.execute("SELECT name, contents FROM node_branch_base"))
-            edited = dict(branch.execute("SELECT name, contents FROM node"))
+            has_projection = branch.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'view' AND name = 'node_visible'"
+            ).fetchone()
+            query = "SELECT name, contents FROM node_visible" if has_projection else (
+                "SELECT name, contents FROM node"
+            )
+            edited = dict(branch.execute(query))
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             operation = uuid.uuid4().hex
@@ -697,7 +719,7 @@ class Views:
         with closing(_connect(self.path)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
-            current = dict(db.execute("SELECT name, contents FROM node ORDER BY name LIMIT 256"))
+            current = dict(db.execute("SELECT name, contents FROM node_visible ORDER BY name LIMIT 256"))
             _insert_view(db, retain_as, encode_native_view(current.items()))
             operation = uuid.uuid4().hex
             return sum(

@@ -296,7 +296,12 @@ commit. An empty array disables future events. Rule changes preserve
 pending records, and `enable-events` restores the unfiltered feed.
 
 `nerfs-nodes DATABASE fork-view BRANCH_DATABASE` creates an independent
-editable copy of a native store. Export and mount either store using the
+editable branch of a native store. It stores one self-contained base
+snapshot at fork time. Changed files get private rows on first edit.
+Deletions mask inherited names without copying their contents.
+Existing full-copy branches keep their storage layout. Use a NERFS
+version that supports sparse branches when opening new branch databases.
+Export and mount either store using the
 same view commands. `nerfs-nodes DATABASE merge-view BRANCH_DATABASE`
 uses the original fork as the base for a three-way merge. Changes are
 compared by name and bytes. A conflicting edit or deletion rolls back
