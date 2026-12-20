@@ -451,6 +451,13 @@ class Storage:
                 )
             ]
 
+    def projection_rows(self, limit):
+        """Return at most limit nodes and their bytes in one SQLite snapshot."""
+        with closing(_connect(self.path)) as db:
+            return db.execute(
+                "SELECT name, contents FROM node ORDER BY name LIMIT ?", (limit,)
+            ).fetchall()
+
     def receipt(self, operation):
         """Return a durable result generation, or None when unreceipted."""
         validate_operation(operation)

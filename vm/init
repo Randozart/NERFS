@@ -49,7 +49,7 @@ if [ -x /usr/bin/nerfs-mount ]; then
     echo "Checking configurable projections"
     mkdir /mnt-a /mnt-b
     printf '%s\n' '[["/hall"],["/hall/report","first"],["/hall/extra"],["/hall/extra/home","portal","/"],["/alias","portal","/hall"],["/loop","portal","/loop"]]' > /a.json
-    printf '%s\n' '[["/hall"],["/hall/report","second"]]' > /b.json
+    printf '%s\n' '[["/hall"],["/hall/report","hex","7365636f6e64"]]' > /b.json
     mkfifo /projection.events
     cat /projection.events > /events.log &
     observer=$!

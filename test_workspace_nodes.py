@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise Briev-owned multi-node storage policy and its SQLite adapter."""
 
+import json
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 
 import workspace_nodes as storage
+from workspace_nodes_console import export_view
 
 
 class NodeStorageTests(unittest.TestCase):
@@ -17,6 +19,14 @@ class NodeStorageTests(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / "nodes.sqlite"
         self.store = storage.Storage(self.path)
+
+    def test_export_view_pins_binary_contents(self):
+        """A later committed replacement leaves the exported bytes intact."""
+        self.store.create("first", "café", b"\x00\xff")
+        previous = export_view(self.store)
+        self.store.replace("second", "café", 1, b"new")
+        self.assertEqual(json.loads(previous), [["/café", "hex", "00ff"]])
+        self.assertEqual(json.loads(export_view(self.store)), [["/café", "hex", "6e6577"]])
 
     def test_create_list_snapshot_and_reopen(self):
         """Create two nodes, list them and preserve state across reopen."""

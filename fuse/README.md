@@ -251,3 +251,10 @@ the mount instance and the launcher supplies its manifest identity.
 Cached operations may never reach the callback. A full or closed
 pipe drops the event without changing the filesystem result. Sequence
 gaps show missing records, and shutdown reports the total on stderr.
+
+To publish the current contents of a persistent node store as a flat
+read-only view, run `nerfs-nodes DATABASE export-view > view.json` and
+mount the result. The exporter reads names and bytes in a single SQLite
+snapshot and rejects data that exceeds the manifest or Linux name limits.
+The `["/file", "hex", "00ff"]` entry form preserves binary data. The
+published view stays stable as later transactions update the database.

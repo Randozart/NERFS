@@ -35,7 +35,7 @@ defn emit_entry(entry: JsonValue, emit: fn(Int, Int, Int, Int, Int) -> Int) -> I
             when count == 1 { term CallPtr#(emit, str_to_c(path), length, 0, 0, 0); };
             let text_value = json_get_by_index(entry, 1);
             when is_err(text_value) { term -1; };
-            when count == 3 { term emit_portal(entry, unwrap(text_value), path, length, emit); };
+            when count == 3 { term emit_tagged(entry, unwrap(text_value), path, length, emit); };
             term match unwrap(text_value) {
                 StrVal(text) => CallPtr#(emit, str_to_c(path), length,
                                         str_to_c(text), str_len_bytes(text), 1),
@@ -46,15 +46,46 @@ defn emit_entry(entry: JsonValue, emit: fn(Int, Int, Int, Int, Int) -> Int) -> I
     };
 };
 
-// Portal targets identify canonical entries in this mount's own projection.
-defn emit_portal(entry: JsonValue, tag: JsonValue, path: String, length: Int,
+// Decode a lowercase hexadecimal digit, with a sentinel for invalid input.
+defn manifest_nibble(code: Int)
+    [true][term >= -1 && term <= 15] -> Int {
+    when code >= 48 && code <= 57 { term code - 48; };
+    when code >= 97 && code <= 102 { term code - 87; };
+    term -1;
+};
+
+// Decode exact bytes for a native object without interpreting them as UTF-8.
+defn emit_binary(path: String, length: Int, hex: String,
                  emit: fn(Int, Int, Int, Int, Int) -> Int) -> Int {
-    let portal = match tag { StrVal(name) => name == "portal", _ => false };
-    when !portal { term -1; };
+    let size = str_len_bytes(hex);
+    when size % 2 != 0 { term -1; };
+    let allocation = Alloc#(size / 2 + 1);
+    let buffer = allocation as Int;
+    when buffer == 0 { term -1; };
+    foreach i in 0..(size / 2) {
+        let high = manifest_nibble(byte_at(hex, 2 * i));
+        let low = manifest_nibble(byte_at(hex, 2 * i + 1));
+        when high < 0 || low < 0 {
+            Free#(allocation);
+            term -1;
+        };
+        Store#(buffer + i, 16 * high + low, 1);
+    };
+    let result = CallPtr#(emit, str_to_c(path), length, buffer, size / 2, 1);
+    Free#(allocation);
+    term result;
+};
+
+// Tagged entries declare exact byte content or a canonical portal destination.
+defn emit_tagged(entry: JsonValue, tag: JsonValue, path: String, length: Int,
+                 emit: fn(Int, Int, Int, Int, Int) -> Int) -> Int {
+    let name = match tag { StrVal(value) => value, _ => "" };
+    when name != "portal" && name != "hex" { term -1; };
     let value = json_get_by_index(entry, 2);
     when is_err(value) { term -1; };
     term match unwrap(value) {
         StrVal(target) => {
+            when name == "hex" { term emit_binary(path, length, target, emit); };
             let size = str_len_bytes(target);
             when target != "/" && !manifest_path(target, size) { term -1; };
             term CallPtr#(emit, str_to_c(path), length, str_to_c(target), size, 2);

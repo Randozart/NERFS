@@ -3,6 +3,7 @@
 """Operate on a synthetic multi-node workspace store from a terminal."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -50,6 +51,22 @@ def print_snapshot(store, name):
     sys.stdout.buffer.write(snapshot[1])
 
 
+def export_view(store):
+    """Serialize a coherent node snapshot as a bounded projection manifest."""
+    rows = store.projection_rows(256)
+    if len(rows) >= 256:
+        raise ValueError("projection supports at most 255 entries")
+    if any(len(name.encode("utf-8")) > 255 for name, _ in rows):
+        raise ValueError("projection names must fit one Linux path component")
+    manifest = json.dumps(
+        [[f"/{name}", "hex", contents.hex()] for name, contents in rows],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8") + b"\n"
+    if len(manifest) > 1024 * 1024:
+        raise ValueError("projection manifest exceeds 1 MiB")
+    return manifest
+
+
 def run_query(store, args):
     """Run one read-only node query."""
     if args.command == "cat":
@@ -57,6 +74,8 @@ def run_query(store, args):
     elif args.command == "list":
         for name, generation, length in store.list_nodes():
             print(f"{name}\t{generation}\t{length}")
+    elif args.command == "export-view":
+        sys.stdout.buffer.write(export_view(store))
     else:
         generation = store.receipt(args.operation)
         print(
@@ -99,6 +118,7 @@ def arguments():
     cat = commands.add_parser("cat")
     cat.add_argument("name")
     commands.add_parser("list")
+    commands.add_parser("export-view")
     receipt = commands.add_parser("receipt")
     receipt.add_argument("operation")
     return parser.parse_args()
@@ -111,7 +131,7 @@ def main():
         store = Storage(args.database.resolve())
         if args.command == "init":
             print("Initialized synthetic node store.")
-        elif args.command in {"cat", "list", "receipt"}:
+        elif args.command in {"cat", "list", "receipt", "export-view"}:
             run_query(store, args)
         else:
             report_generation(run_mutation(store, args))

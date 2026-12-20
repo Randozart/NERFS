@@ -91,13 +91,15 @@ int main(void) {
         "[[\"/hall\"]]", "[[\"/missing/child\"]]", "[[\"/unrelated/child\"]]",
         "[[\"/hall/..\"]]", "[[\"//bad\"]]", "[[\"/hall/\"]]",
         "[[\"/bad\\u0000x\"]]", "[[\"/invalid\",null]]", "{}",
-        "[[\"/trailing\"]] false"
+        "[[\"/trailing\"]] false", "[[\"/badhex\",\"hex\",\"0g\"]]",
+        "[[\"/oddhex\",\"hex\",\"a\"]]"
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
         assert(parse_manifest(invalid[i]) == -1);
     assert(parse_manifest("[[\"/hall/home\",\"portal\",\"/\"],"
                           "[\"/hall/alias\",\"portal\",\"/hall/report\"],"
-                          "[\"/loop\",\"portal\",\"/loop\"]]") == 0);
+                          "[\"/loop\",\"portal\",\"/loop\"],"
+                          "[\"/binary\",\"hex\",\"00ff\"]]") == 0);
     char link[32];
     struct stat status;
     assert(read_link("/hall/home", link, sizeof(link)) == 0 && !strcmp(link, ".."));
@@ -105,6 +107,10 @@ int main(void) {
            !strcmp(link, "../hall/report"));
     assert(attributes("/loop", &status, NULL) == 0 && S_ISLNK(status.st_mode));
     assert(read_link("/loop", link, sizeof(link)) == 0 && !strcmp(link, "loop"));
+    struct fuse_file_info binary = {.flags = O_RDONLY};
+    assert(open_file("/binary", &binary) == 0);
+    assert(read_file(NULL, link, sizeof(link), 0, &binary) == 2);
+    assert(link[0] == 0 && (unsigned char)link[1] == 255);
     check_events();
     return 0;
 }
