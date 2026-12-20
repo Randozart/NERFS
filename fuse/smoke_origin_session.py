@@ -9,6 +9,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from smoke_process import describe_process
+
 import workspace_audit as audit
 import workspace_origin as origin
 import workspace_seccomp as seccomp
@@ -231,25 +233,39 @@ def check_replayed_grant(paths, uid):
         "--session-token-file", str(tokens[0]),
     ]
     print(f"Checking replay rejection for UID {uid}", flush=True)
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=45, check=False)
-    except subprocess.TimeoutExpired as error:
-        raise RuntimeError(
-            f"replay broker did not exit for UID {uid}; "
-            f"challenge={challenge.exists()} "
-            f"listener={(bad_state / 'operator.sock').exists()}; stderr={error.stderr!r}"
-        ) from error
-    require(result.returncode != 0, f"origin replay for UID {uid} was accepted")
-    require(any(marker in result.stderr for marker in (
+    status, stderr = wait_for_replay(command, challenge)
+    require(status != 0, f"origin replay for UID {uid} was accepted")
+    require(any(marker in stderr for marker in (
         "origin grant is expired or not yet valid",
         "origin grant session nonce does not match",
         "origin grant client UID does not match",
         "origin grant session_id does not match challenge",
-    )), f"replay broker exited without a grant rejection: {result.stderr}")
+    )), f"replay broker exited without a grant rejection: {stderr}")
     require(not challenge.exists(), "rejected challenge was not discarded")
     for endpoint in ("client.sock", "operator.sock"):
         require(not (bad_state / endpoint).exists(),
                 f"origin replay left {endpoint}")
+
+
+def wait_for_replay(command, challenge):
+    """Capture live guest diagnostics before terminating a stalled replay probe."""
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, text=True)
+    with process.stderr:
+        try:
+            _, stderr = process.communicate(timeout=45)
+        except subprocess.TimeoutExpired as error:
+            details = describe_process(process.pid)
+            process.kill()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                details += "; still present after SIGKILL"
+            raise RuntimeError(
+                f"replay broker did not exit; challenge={challenge.exists()}; "
+                f"{details}; stderr={error.stderr!r}"
+            ) from error
+        return process.returncode, stderr
 
 
 def prepare_paths(binaries, root):

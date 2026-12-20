@@ -859,16 +859,20 @@ def _branch_trees(db, base, edited):
     if not has_tree:
         return base, edited
     directories = [row[0] for row in db.execute("SELECT path FROM graph_directory")]
+    initial = _branch_directory_baseline(db, base, directories)
+    return _tree_entries(base, initial), _tree_entries(edited, directories)
+
+
+def _branch_directory_baseline(db, base, directories):
+    """Distinguish a known empty ancestor from a legacy missing baseline."""
     has_baseline = db.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_directory_baseline'"
     ).fetchone()
     if has_baseline and db.execute("SELECT 1 FROM graph_directory_baseline").fetchone():
-        initial = [row[0] for row in db.execute("SELECT path FROM graph_directory_base")]
-    else:
-        if directories or any("/" in name for name in base):
-            raise ValueError("refork the legacy nested branch to establish a directory baseline")
-        initial = []
-    return _tree_entries(base, initial), _tree_entries(edited, directories)
+        return [row[0] for row in db.execute("SELECT path FROM graph_directory_base")]
+    if directories or any("/" in name for name in base):
+        raise ValueError("refork the legacy nested branch to establish a directory baseline")
+    return []
 
 
 

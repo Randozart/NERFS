@@ -79,7 +79,7 @@ stage_workspace() {
     done
     ln -s workspace_broker.py "$root/usr/bin/nerfs-broker"
     chmod 755 "$root/usr/bin/workspace_broker.py"
-    install -m644 fuse/smoke_record_mount.py fuse/smoke_broker.py fuse/smoke_nodes_mount.py fuse/smoke_origin_session.py "$root/usr/bin/"
+    install -m644 fuse/smoke_record_mount.py fuse/smoke_broker.py fuse/smoke_nodes_mount.py fuse/smoke_origin_session.py fuse/smoke_process.py "$root/usr/bin/"
     chmod 1777 "$root/tmp"
     stdlib=$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
     mkdir -p "$root$stdlib"

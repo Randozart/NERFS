@@ -13,6 +13,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from smoke_process import describe_process
+
 
 def exchange(conn, fields):
     """Send and receive one request on a connected Unix socket."""
@@ -43,7 +45,8 @@ def ready(path, process):
             last_error = error
             time.sleep(0.02)
     raise RuntimeError(
-        f"broker readiness failed for {path.name}, exit status {process.poll()}"
+        f"broker readiness failed for {path.name}, exit status {process.poll()}; "
+        f"{describe_process(process.pid)}"
     ) from last_error
 
 
@@ -56,16 +59,24 @@ def broker(path, binary, *, expose_process=False, extra_args=()):
             with ready(path / "operator.sock", process) as conn:
                 yield (conn, process) if expose_process else conn
         finally:
+            failure_pending = sys.exc_info()[0] is not None
             if process.poll() is None:
                 process.send_signal(signal.SIGINT)
             try:
                 status = process.wait(timeout=20)
             except subprocess.TimeoutExpired as error:
+                details = describe_process(process.pid)
                 process.kill()
-                process.wait(timeout=5)
-                raise RuntimeError("broker did not shut down cleanly") from error
-            if status:
-                raise RuntimeError("broker did not shut down cleanly")
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    details += "; still present after SIGKILL"
+                if not failure_pending:
+                    raise RuntimeError(f"broker shutdown timed out; {details}") from error
+                print(f"Broker cleanup timed out; {details}", file=sys.stderr)
+            else:
+                if status and not failure_pending:
+                    raise RuntimeError("broker did not shut down cleanly")
 
 
 @contextmanager

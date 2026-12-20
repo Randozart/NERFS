@@ -1028,15 +1028,15 @@ def serve(directory, client_uid, scope_config=None, audit_path=None, **options):
     if audit_path is not None:
         from workspace_audit import AuditLog
         audit = AuditLog(audit_path)
+    initialize(database)
+    broker = Broker(
+        database, scope_config, audit, origin=origin, session_token=session_token
+    )
     owner = os.geteuid()
     with ExitStack() as stack:
         selector = stack.enter_context(selectors.DefaultSelector())
         listener(stack, selector, directory, "operator", owner)
         listener(stack, selector, directory, "client", client_uid)
-        initialize(database)
-        broker = Broker(
-            database, scope_config, audit, origin=origin, session_token=session_token
-        )
         while True:
             process_ready(selector, broker)
 
