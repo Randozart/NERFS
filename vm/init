@@ -129,6 +129,7 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
                 -c 'call setline(1, "saved by vim")' -c 'wq' /mnt-graph/work/vim-note </dev/null
             test "$(cat /mnt-graph/work/vim-note)" = 'saved by vim'
             test "$(cat /mnt-graph/work/vim-note~)" = original
+            echo
         fi
         fusermount3 -u /mnt-graph
         wait "$graph"
