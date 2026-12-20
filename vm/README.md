@@ -43,7 +43,8 @@ remount), then runs `nerfs-session` under `setpriv` with an enrolled Ed25519
 key and trust store: the broker issues a challenge, the child sees UID 1, a
 scrubbed environment and rlimits, inherits the session-token memfd, binds a
 broker connection, observes `ptrace` denied with `EPERM` by seccomp, and
-leaves a verified SHA-256-chained audit log. Replayed grants with the old
+leaves a verified SHA-256-chained audit log pinned by an updated signed
+checkpoint and rejects a truncated log copy. Replayed grants with the old
 nonce or wrong UID are rejected without binding sockets. The guest does not
 claim hardware identity or a production WSL/Wine boundary; bubblewrap and
 Landlock composition are observed in the host kernel tests when supported.

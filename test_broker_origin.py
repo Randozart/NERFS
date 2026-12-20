@@ -16,10 +16,12 @@ import workspace_scope as scope
 import workspace_trust as trust
 from workspace_broker import (
     Broker,
+    ScopeConfig,
     launch_broker,
     now_ns,
     origin_scope_from_args,
     resolve_scope,
+    verify_launch_audit_checkpoint,
     wait_for_origin_grant,
 )
 
@@ -227,6 +229,48 @@ class BrokerOriginTests(unittest.TestCase):
             wait_for_origin_grant(
                 missing, 50, clock=lambda: next(moments), sleep=lambda _: None,
             )
+
+    def test_audit_checkpoint_blocks_launch_after_log_rollback(self):
+        """Verify a pinned checkpoint with public key or trust store before sockets."""
+        log_path = self.root / "audit.jsonl"
+        log = audit.AuditLog(log_path)
+        log.append({"timestamp_ns": 1, "event": "grant", "decision": "allowed",
+                    "workspace_id": "ws-origin", "operation": "rec:"})
+        log.append({"timestamp_ns": 2, "event": "disconnect", "decision": "recorded",
+                    "workspace_id": "ws-origin"})
+        checkpoint_path = self.root / "checkpoint.json"
+        signer = audit.CheckpointSigner("ws-origin", self.private, self.public)
+        audit.update_checkpoint(log_path, checkpoint_path, signer)
+        scope_config = ScopeConfig("ws-origin", "rec:", 60_000_000_000)
+        args = SimpleNamespace(
+            audit_log=log_path, audit_checkpoint=checkpoint_path,
+            audit_public_key=self.public, audit_log_id=None, trust_store=None,
+        )
+        verify_launch_audit_checkpoint(args, scope_config)
+        store = self.root / "trust-revoked.json"
+        trust.enroll_public_key(store, self.public)
+        trust.revoke_trusted_key(store, self.launcher_id)
+        trusted_args = SimpleNamespace(
+            audit_log=log_path, audit_checkpoint=checkpoint_path,
+            audit_public_key=None, audit_log_id=None, trust_store=store,
+        )
+        verify_launch_audit_checkpoint(trusted_args, scope_config)
+        lines = log_path.read_bytes().splitlines(keepends=True)
+        log_path.write_bytes(lines[0])
+        log_path.chmod(0o600)
+        with self.assertRaises(audit.CheckpointError):
+            verify_launch_audit_checkpoint(args, scope_config)
+
+    def test_trust_store_audit_requires_checkpoint(self):
+        """Reject a verified session that would write an unpinned audit log."""
+        store = self.root / "trust-audit.json"
+        trust.enroll_public_key(store, self.public)
+        args = SimpleNamespace(
+            trust_store=store, session_token_file=self.root / "token",
+            audit_log=self.root / "audit.jsonl", audit_checkpoint=None,
+        )
+        with self.assertRaisesRegex(ValueError, "audit-checkpoint"):
+            launch_broker(args, self.root)
 
     def test_trust_store_launch_requires_session_token_file(self):
         """Reject a challenge broker before it can bind without capability binding."""

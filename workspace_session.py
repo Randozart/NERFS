@@ -61,6 +61,7 @@ class SessionConfig:
     trust_store: Path | None = None
     broker: Path | None = None
     audit_log: Path | None = None
+    audit_checkpoint: Path | None = None
     sandbox: str = "bwrap"
     network: str = "shared"
     landlock: bool = False
@@ -211,6 +212,7 @@ def _validate_config(config):
     _validate_scope_limits(config)
     _validate_execution_options(config)
     _validate_trust_options(config)
+    _validate_audit_options(config)
     command = isolation.validate_command(config.command)
     return client_gid, command
 
@@ -221,6 +223,30 @@ def _validate_trust_options(config):
         return
     if config.signing_key is None or config.public_key is None:
         raise ValueError("--trust-store requires --signing-key and --public-key")
+
+
+def _require_checkpoint_key_and_log(config):
+    """Require a log and stable configured signer whenever a checkpoint is used."""
+    if config.audit_checkpoint is None:
+        return
+    if config.audit_log is None:
+        raise ValueError("--audit-checkpoint requires --audit-log")
+    if config.signing_key is None:
+        raise ValueError("--audit-checkpoint requires --signing-key and --public-key")
+
+
+def _require_trusted_audit_pin(config):
+    """Require a signed checkpoint for a trust-store session with audit logging."""
+    if config.trust_store is None or config.audit_log is None:
+        return
+    if config.audit_checkpoint is None:
+        raise ValueError("--trust-store sessions with --audit-log require --audit-checkpoint")
+
+
+def _validate_audit_options(config):
+    """Require coherent audit log, checkpoint and signing-key options."""
+    _require_checkpoint_key_and_log(config)
+    _require_trusted_audit_pin(config)
 
 
 def _checked_directory(path, *, owner, mode, label):
@@ -391,6 +417,38 @@ def _validate_audit_path(path):
         raise SessionError("audit log must be a regular file")
     if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
         raise SessionError("audit log must be owned by the operator with mode 0600")
+
+
+def _audit_checkpoint_info(path):
+    """Inspect one existing checkpoint path and report missing files clearly."""
+    try:
+        return os.lstat(path)
+    except FileNotFoundError as error:
+        raise SessionError(
+            "audit checkpoint is missing; initialize it with nerfs-audit init"
+        ) from error
+    except OSError as error:
+        raise SessionError("audit checkpoint cannot be inspected") from error
+
+
+def _check_audit_checkpoint_info(info):
+    """Require an owner-only regular checkpoint file readable by the operator."""
+    if not stat.S_ISREG(info.st_mode):
+        raise SessionError("audit checkpoint must be a regular file")
+    if info.st_uid != os.geteuid():
+        raise SessionError("audit checkpoint must be owned by the operator")
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077 or not mode & 0o400:
+        raise SessionError("audit checkpoint must be owner-only and owner-readable")
+
+
+def _validate_audit_checkpoint_path(path):
+    """Require an existing owner-only signed checkpoint with a writable parent."""
+    if path is None:
+        return
+    if not path.parent.is_dir():
+        raise ValueError("audit checkpoint parent directory is missing")
+    _check_audit_checkpoint_info(_audit_checkpoint_info(path))
 
 
 def _cleanup_prepared(prepared, config, *, remove_ephemeral=True):
@@ -606,6 +664,9 @@ def prepare_session(config, *, now_ns=None):
     """Create private session state, token, filter and direct or challenge origin."""
     client_gid, _command = _validate_config(config)
     isolation.validate_identity(config.client_uid, client_gid)
+    _validate_audit_checkpoint_path(
+        _optional_absolute(config.audit_checkpoint, "audit_checkpoint")
+    )
     progress = _PreparationProgress()
     try:
         resources = _prepare_resources(config, progress, client_gid)
@@ -675,6 +736,14 @@ def broker_command(broker, config, prepared):
     audit = _optional_absolute(config.audit_log, "audit_log")
     if audit is not None:
         command.extend(("--audit-log", str(audit)))
+    checkpoint = _optional_absolute(config.audit_checkpoint, "audit_checkpoint")
+    if checkpoint is not None:
+        command.extend((
+            "--audit-checkpoint", str(checkpoint),
+            "--audit-log-id", config.workspace,
+        ))
+        if prepared.trust_store is None:
+            command.extend(("--audit-public-key", str(prepared.public_key_path)))
     return command
 
 
@@ -1013,6 +1082,34 @@ def _finalize_launch(config, prepared, broker_process, broker_log, active_child)
         _cleanup_prepared(prepared, config)
 
 
+def _update_audit_checkpoint(config, prepared):
+    """Sign the final verified log head after a clean broker shutdown."""
+    if config.audit_log is None or config.audit_checkpoint is None:
+        return
+    from workspace_audit import CheckpointSigner, load_checkpoint, update_checkpoint
+    log_path = _optional_absolute(config.audit_log, "audit_log")
+    checkpoint_path = _optional_absolute(
+        config.audit_checkpoint, "audit_checkpoint",
+    )
+    signer = CheckpointSigner(
+        config.workspace, prepared.signing_key_path, prepared.public_key_path,
+    )
+    try:
+        if prepared.trust_store is None:
+            update_checkpoint(log_path, checkpoint_path, signer)
+            return
+        previous = load_checkpoint(checkpoint_path)
+        with trust.materialized_trusted_key(
+            prepared.trust_store, previous.signer_id, allow_revoked=True,
+        ) as previous_key:
+            update_checkpoint(
+                log_path, checkpoint_path, signer,
+                previous_public_key_path=previous_key,
+            )
+    except (OSError, TypeError, ValueError) as error:
+        raise SessionError(f"cannot update signed audit checkpoint: {error}") from error
+
+
 def launch_session(config):
     """Start a signed broker, run the isolated command and clean all authority."""
     client_gid, command = _validate_config(config)
@@ -1051,6 +1148,7 @@ def launch_session(config):
         broker_process = None
         if broker_status != 0:
             raise SessionError(f"broker exited with status {broker_status}")
+        _update_audit_checkpoint(config, prepared)
         return _exit_status(child_status)
     finally:
         phase[0] = "cleanup"
@@ -1085,6 +1183,7 @@ def _build_parser():
     parser.add_argument("--trust-store", type=Path)
     parser.add_argument("--broker", type=Path)
     parser.add_argument("--audit-log", type=Path)
+    parser.add_argument("--audit-checkpoint", type=Path)
     parser.add_argument(
         "--sandbox", choices=("bwrap", "setpriv"), default="bwrap",
         help="kernel namespace view (bwrap) or host view with setpriv wrappers",
@@ -1129,6 +1228,7 @@ def _config_from_args(args):
         trust_store=args.trust_store,
         broker=args.broker,
         audit_log=args.audit_log,
+        audit_checkpoint=args.audit_checkpoint,
         sandbox=args.sandbox,
         network=args.network,
         landlock=args.landlock,

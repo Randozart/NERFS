@@ -238,3 +238,34 @@ token binding, `ptrace` seccomp denial, audit-chain verification and replay
 rejection; managed Ruff, Bandit (medium/high), Praetor and shell syntax checks
 passed. The guest does not claim hardware identity, a WSL/Wine boundary,
 trusted display or independent recovery.
+
+## 2026-12-20 10:16 CET
+
+Added operational trust and signed-audit controls. `workspace_origin.py`
+now exposes generic Ed25519 message signing/verification for domain-separated
+documents while preserving origin-grant behavior. `workspace_trust.py`
+supports temporary materialized historical keys, including revoked keys for
+checkpoint continuity checks. `workspace_audit.py` now defines canonical
+owner-only `AuditCheckpoint` records, domain-separated Ed25519 signing,
+signature verification, genesis initialization, forward-only checkpoint
+updates, and prefix verification against the full verified log.
+
+Installed operator commands are now part of the package:
+
+- `nerfs-trust keygen|enroll|revoke|list|verify-grant` manages enrolled
+  Ed25519 keys and verifies signed grants without Python shell snippets.
+- `nerfs-audit head|init|checkpoint|verify|verify-chain` inspects chain heads,
+  initializes signed genesis pins, updates forward checkpoints, verifies
+  checkpoint signatures/trust-store keys and rejects rolled-back log copies.
+
+The broker accepts `--audit-checkpoint`, `--audit-public-key` and
+`--audit-log-id`. Trust-store sessions with `--audit-log` must supply a
+checkpoint; the broker verifies its signature and log prefix before binding
+sockets. `nerfs-session` accepts `--audit-checkpoint`, requires it for
+trust-store audit sessions, rejects missing/unsafe checkpoint files, passes
+the verification anchor to the broker, and updates the signed checkpoint after
+a clean broker shutdown. The VM smoke initializes a checkpoint, verifies its
+post-session head, and confirms an empty/truncated log copy fails against it.
+The raw audit chain remains unkeyed; with software keys, external retention of
+the signed checkpoint is still required for rollback detection outside the
+affected host.

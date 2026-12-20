@@ -102,3 +102,14 @@ During this work the sibling Briev verifier began reporting 11 own proofs
 for `briev/session.bv` instead of the previous 7. `test_briev.py` now
 requires at least the seven baseline proofs and still rejects unproved
 targeted functions, rather than pinning a verifier-version-specific total.
+
+## 2026-12-20 10:16 CET
+
+The trust and audit operational increment found no new confirmed functional
+defect. Audit records now have signed checkpoints that detect whole-tail
+truncation and rollback when a newer operator-retained checkpoint exists.
+The underlying log chain and checkpoint signatures still use software Ed25519
+keys, and losing or replacing the external checkpoint file remains outside
+the local verifier's detection. Automatic remote checkpoint retention,
+reconciliation, key rotation policy for the external pin, and device-bound
+checkpoint signing remain open operational work.

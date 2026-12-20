@@ -7,6 +7,7 @@ import secrets
 import stat
 import tempfile
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -484,11 +485,11 @@ def _materialize_public_key(public_key, directory):
     return path
 
 
-def _find_active_key(store, launcher_id):
-    """Resolve one enrolled active public key or fail closed."""
+def _find_key(store, launcher_id, *, allow_revoked=False):
+    """Resolve one enrolled public key or fail closed."""
     for entry in store["keys"]:
         if entry["launcher_id"] == launcher_id:
-            if entry["status"] != "active":
+            if entry["status"] != "active" and not allow_revoked:
                 raise TrustError("launcher key is revoked")
             return entry["public_key"]
     raise TrustError("launcher key is not enrolled")
@@ -498,7 +499,17 @@ def require_active_public_key(store_path, launcher_id):
     """Require an enrolled, non-revoked Ed25519 key and return its PEM text."""
     _require_hex64(launcher_id, "launcher_id")
     store = load_trust_store(_path(store_path, "trust store path"))
-    return _find_active_key(store, launcher_id)
+    return _find_key(store, launcher_id)
+
+
+@contextmanager
+def materialized_trusted_key(store_path, launcher_id, *, allow_revoked=False):
+    """Yield a temporary owner-only public-key file for OpenSSL verification."""
+    _require_hex64(launcher_id, "launcher_id")
+    store = load_trust_store(_path(store_path, "trust store path"))
+    public_key = _find_key(store, launcher_id, allow_revoked=allow_revoked)
+    with tempfile.TemporaryDirectory(prefix="nerfs-trust-verify-") as directory:
+        yield _materialize_public_key(public_key, directory)
 
 
 def consume_challenge(path, expected=None):
@@ -548,7 +559,7 @@ def verify_grant_against_store(record, store_path, now_ns, expected_nonce=None,
         raise TypeError("signed grant record must be a mapping")
     launcher_id = _require_hex64(record.get("launcher_id"), "launcher_id")
     store = load_trust_store(_path(store_path, "trust store path"))
-    public_key = _find_active_key(store, launcher_id)
+    public_key = _find_key(store, launcher_id)
     with tempfile.TemporaryDirectory(prefix="nerfs-trust-verify-") as directory:
         key_path = _materialize_public_key(public_key, directory)
         try:

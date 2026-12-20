@@ -387,6 +387,26 @@ def _verify_message(public_path, message, signature):
     return result.returncode == 0
 
 
+def sign_message(private_key_path, message):
+    """Sign arbitrary message bytes with an owner-only Ed25519 private key."""
+    if not isinstance(message, (bytes, bytearray, memoryview)):
+        raise TypeError("message must be bytes-like")
+    private = _path(private_key_path, "private key path")
+    _checked_private_key(private)
+    return _sign_message(private, bytes(message))
+
+
+def verify_message(public_key_path, message, signature):
+    """Verify raw message bytes and a 64-byte Ed25519 signature."""
+    if not isinstance(message, (bytes, bytearray, memoryview)):
+        raise TypeError("message must be bytes-like")
+    if not isinstance(signature, (bytes, bytearray, memoryview)):
+        raise TypeError("signature must be bytes-like")
+    public = _path(public_key_path, "public key path")
+    _checked_regular_file(public, "public key")
+    return _verify_message(public, bytes(message), bytes(signature))
+
+
 def _publish_new_file(path, data, mode):
     """Create one destination exactly once with an owner-selected mode."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC

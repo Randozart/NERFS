@@ -657,6 +657,49 @@ def origin_metadata(grant):
     }
 
 
+def _checkpoint_target(args, scope_config):
+    """Resolve the audit log path and expected checkpoint label."""
+    audit_log = getattr(args, "audit_log", None)
+    if audit_log is None:
+        raise ValueError("--audit-checkpoint requires --audit-log")
+    log_id = getattr(args, "audit_log_id", None)
+    if log_id is None and scope_config is not None:
+        log_id = scope_config.workspace
+    if log_id is None:
+        raise ValueError("--audit-checkpoint requires a workspace scope or --audit-log-id")
+    return audit_log, log_id
+
+
+def _verify_checkpoint_anchor(checkpoint, args, log_id):
+    """Verify one checkpoint signature through its explicit public-key anchor."""
+    from workspace_audit import verify_checkpoint
+    trust_store = getattr(args, "trust_store", None)
+    audit_public_key = getattr(args, "audit_public_key", None)
+    if trust_store is not None and audit_public_key is not None:
+        raise ValueError("choose --trust-store or --audit-public-key for checkpoint verification")
+    if trust_store is not None:
+        with trust.materialized_trusted_key(
+            trust_store, checkpoint.signer_id, allow_revoked=True,
+        ) as key_path:
+            verify_checkpoint(checkpoint, key_path, log_id)
+        return
+    if audit_public_key is None:
+        raise ValueError("--audit-checkpoint requires --trust-store or --audit-public-key")
+    verify_checkpoint(checkpoint, audit_public_key, log_id)
+
+
+def verify_launch_audit_checkpoint(args, scope_config):
+    """Verify the pinned signed checkpoint prefix before any socket binds."""
+    checkpoint_path = getattr(args, "audit_checkpoint", None)
+    if checkpoint_path is None:
+        return
+    audit_log, log_id = _checkpoint_target(args, scope_config)
+    from workspace_audit import load_checkpoint, verify_log_prefix
+    checkpoint = load_checkpoint(checkpoint_path)
+    _verify_checkpoint_anchor(checkpoint, args, log_id)
+    verify_log_prefix(audit_log, checkpoint)
+
+
 def origin_scope_from_args(args):
     """Verify a direct or challenge-issued signed origin grant."""
     if trust_mode_requested(args):
@@ -1031,6 +1074,9 @@ def broker_arguments():
     parser.add_argument("--challenge-path", type=Path)
     parser.add_argument("--session-token-file", type=Path)
     parser.add_argument("--audit-log", type=Path)
+    parser.add_argument("--audit-checkpoint", type=Path)
+    parser.add_argument("--audit-public-key", type=Path)
+    parser.add_argument("--audit-log-id")
     return parser.parse_args()
 
 
@@ -1044,24 +1090,34 @@ def reject_operator_broker_options(args):
         getattr(args, "session_id", None) is not None,
         getattr(args, "challenge_path", None) is not None,
         args.session_token_file is not None,
+        getattr(args, "audit_log", None) is not None,
+        getattr(args, "audit_checkpoint", None) is not None,
+        getattr(args, "audit_public_key", None) is not None,
+        getattr(args, "audit_log_id", None) is not None,
     )):
         raise ValueError("origin and session options belong to the broker role")
 
 
 def launch_broker(args, directory):
     """Resolve scope, origin and session capability, then run the broker."""
-    if (
-        getattr(args, "trust_store", None) is not None
-        and getattr(args, "session_token_file", None) is None
-    ):
+    trust_store = getattr(args, "trust_store", None)
+    audit_log = getattr(args, "audit_log", None)
+    if trust_store is not None and getattr(args, "session_token_file", None) is None:
         raise ValueError("trust-store sessions require --session-token-file")
+    if (
+        trust_store is not None
+        and audit_log is not None
+        and getattr(args, "audit_checkpoint", None) is None
+    ):
+        raise ValueError("trust-store sessions with --audit-log require --audit-checkpoint")
     session_token = (
         None if getattr(args, "session_token_file", None) is None
         else load_token_file(args.session_token_file)
     )
     scope_config, origin = resolve_scope(args)
+    verify_launch_audit_checkpoint(args, scope_config)
     serve(
-        directory, args.client_uid, scope_config, args.audit_log,
+        directory, args.client_uid, scope_config, audit_log,
         origin=origin, session_token=session_token,
     )
 

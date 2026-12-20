@@ -136,7 +136,8 @@ interactive launcher uses Python 3.10+.
 
 Under PREFIX, install places the mirror and diagnostic trace in bin as
 nerfs-mirror, nerfs-trace, nerfs-absinthe, nerfs-workspace, nerfs-broker,
-nerfs-client, nerfs-nodes and nerfs-workspace-mount, this guide in share/doc/nerfs/README.md,
+nerfs-client, nerfs-nodes, nerfs-workspace-mount, nerfs-trust and
+nerfs-audit, this guide in share/doc/nerfs/README.md,
 the trace guide in share/doc/nerfs/trace.md and the GPLv2 license in
 share/licenses/nerfs/LICENSE. The libexec/nerfs directory also contains the
 compiled Briev policy libraries (`libnerfs-workspace.so`, `libnerfs-scope.so`,
@@ -163,7 +164,10 @@ launcher public key in an owner-only trust store, then pass it with the key
 paths:
 
 ```sh
-python3 -B -c 'import workspace_trust as t; t.enroll_public_key("trust.json", "launcher.pub")'
+nerfs-trust keygen launcher.pem launcher.pub
+nerfs-trust enroll trust.json launcher.pub
+nerfs-audit init audit.jsonl --log-id ws-demo --checkpoint audit-head.json \
+  --signing-key launcher.pem --public-key launcher.pub
 nerfs-session --client-uid 100001 \
   --workspace ws-demo --allow-operation node: \
   --scope-prefix --scope-uses 4 --scope-ttl 60 \
@@ -172,6 +176,7 @@ nerfs-session --client-uid 100001 \
   --signing-key /path/to/launcher.pem \
   --public-key /path/to/launcher.pub \
   --trust-store /path/to/trust.json \
+  --audit-log /path/to/audit.jsonl --audit-checkpoint /path/to/audit-head.json \
   --sandbox setpriv -- /bin/sh
 ```
 
@@ -180,8 +185,11 @@ signs the challenge with the enrolled key, starts `nerfs-broker` and launches
 the command under a distinct UID with `no_new_privs`, resource limits and a
 scrubbed environment. The child inherits a sealed session-token memfd through
 `NERFS_SESSION_TOKEN_FD`; the broker requires a per-connection `bind` before
-other client commands. Seccomp is enabled by default (`--no-seccomp` is an
-explicit diagnostic switch). `--sandbox bwrap` adds namespace and read-only
+other client commands. With audit enabled, the broker verifies the signed
+checkpoint prefix before binding sockets and the launcher updates the
+checkpoint after a clean shutdown; `nerfs-audit verify` checks it later.
+Seccomp is enabled by default (`--no-seccomp` is an explicit diagnostic
+switch). `--sandbox bwrap` adds namespace and read-only
 runtime confinement; `--network isolated` requires bwrap; `--landlock` now
 composes directly in setpriv mode and inside bubblewrap via inner setpriv.
 Without `--trust-store` the launcher uses the explicit ephemeral/direct lab

@@ -12,7 +12,10 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
+import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 I64 = ctypes.c_int64
@@ -22,6 +25,15 @@ GENESIS_HASH = "0" * 64
 HASH_FIELDS = frozenset({"previous_hash", "record_hash"})
 AUDIT_TAIL_LIMIT = 1_048_576
 AUDIT_LINE_LIMIT = 16_384
+CHECKPOINT_VERSION = 1
+MAX_CHECKPOINT_FILE_BYTES = 8192
+CHECKPOINT_DOMAIN = b"nerfs-audit-checkpoint-v1\0"
+CHECKPOINT_FIELDS = frozenset({
+    "version", "log_id", "entry_count", "chain_head", "issued_ns",
+    "signer_id", "signature",
+})
+HEX_DIGITS = frozenset("0123456789abcdef")
+MAX_SIGNED_64 = (1 << 63) - 1
 
 
 def _library_path():
@@ -538,3 +550,369 @@ class AuditLog:
         if trailing:
             raise AuditCorrupt(f"incomplete trailing audit record ({trailing} bytes)")
         return None if not records else records[-1]["record_hash"]
+
+
+class CheckpointError(ValueError):
+    """A signed audit checkpoint or its relation to a log failed closed."""
+
+
+@dataclass(frozen=True)
+class CheckpointSigner:
+    """Operator-selected Ed25519 key and log label for one checkpoint."""
+
+    log_id: str
+    private_key: Path
+    public_key: Path
+
+
+@dataclass(frozen=True)
+class AuditCheckpoint:
+    """One signed statement binding a log label to an exact chain prefix."""
+
+    log_id: str
+    entry_count: int
+    chain_head: str
+    issued_ns: int
+    signer_id: str
+    signature: str
+    version: int = CHECKPOINT_VERSION
+
+
+def _checkpoint_path(value, label):
+    """Normalize one text path without accepting byte paths."""
+    if isinstance(value, (bytes, bytearray)):
+        raise TypeError(f"{label} must be a text path")
+    try:
+        return Path(os.fspath(value))
+    except TypeError as error:
+        raise TypeError(f"{label} must be a path") from error
+
+
+def _require_checkpoint_int(value, label, minimum=0, maximum=MAX_SIGNED_64):
+    """Require one bounded concrete integer and reject booleans."""
+    if type(value) is not int:
+        raise TypeError(f"{label} must be an integer")
+    if value < minimum or value > maximum:
+        raise CheckpointError(f"{label} is outside the allowed range")
+    return value
+
+
+def _require_hex(value, length, label):
+    """Require one fixed-width lowercase hexadecimal field."""
+    if not isinstance(value, str) or len(value) != length or any(
+        character not in HEX_DIGITS for character in value
+    ):
+        raise CheckpointError(f"{label} must be {length} lowercase hex digits")
+    return value
+
+
+def _require_log_id(value):
+    """Require a bounded valid Unicode audit-log label."""
+    if not isinstance(value, str):
+        raise TypeError("log_id must be a string")
+    try:
+        encoded = encode_text(value)
+    except UnicodeEncodeError as error:
+        raise CheckpointError("log_id is not valid UTF-8") from error
+    if _audit_text_ok(encoded, 1, 128) != 1:
+        raise CheckpointError("log_id must contain 1..128 Unicode code points")
+    return value
+
+
+def _validate_checkpoint(checkpoint):
+    """Validate every signed-checkpoint field through Briev hash/text policy."""
+    if not isinstance(checkpoint, AuditCheckpoint):
+        raise TypeError("checkpoint must be an AuditCheckpoint")
+    if type(checkpoint.version) is not int or checkpoint.version != CHECKPOINT_VERSION:
+        raise CheckpointError("unsupported audit checkpoint version")
+    _require_log_id(checkpoint.log_id)
+    _require_checkpoint_int(checkpoint.entry_count, "entry_count")
+    _require_hex(checkpoint.chain_head, 64, "chain_head")
+    _require_checkpoint_int(checkpoint.issued_ns, "issued_ns")
+    _require_hex(checkpoint.signer_id, 64, "signer_id")
+    _require_hex(checkpoint.signature, 128, "signature")
+    return checkpoint
+
+
+def _checkpoint_body(checkpoint):
+    """Project the signed semantic fields of one checkpoint."""
+    _validate_checkpoint(checkpoint)
+    return {
+        "version": checkpoint.version,
+        "log_id": checkpoint.log_id,
+        "entry_count": checkpoint.entry_count,
+        "chain_head": checkpoint.chain_head,
+        "issued_ns": checkpoint.issued_ns,
+        "signer_id": checkpoint.signer_id,
+    }
+
+
+def _checkpoint_mapping(checkpoint):
+    """Project one checkpoint including its detached signature."""
+    body = _checkpoint_body(checkpoint)
+    body["signature"] = checkpoint.signature
+    return body
+
+
+def _checkpoint_message(checkpoint):
+    """Return domain-separated canonical bytes signed by the operator key."""
+    return CHECKPOINT_DOMAIN + _canonical_bytes(_checkpoint_body(checkpoint))
+
+
+def _checkpoint_owner_ok(info):
+    """Report whether lstat metadata describes an owner-owned regular file."""
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and not (stat.S_IMODE(info.st_mode) & 0o077)
+        and bool(stat.S_IMODE(info.st_mode) & 0o400)
+    )
+
+
+def _checkpoint_size_ok(size):
+    """Report whether one checkpoint file has a bounded nonempty size."""
+    return 2 <= size <= MAX_CHECKPOINT_FILE_BYTES
+
+
+def _checkpoint_file_info(path):
+    """Require one bounded owner-only regular checkpoint file."""
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise CheckpointError("audit checkpoint is unavailable") from error
+    if not _checkpoint_owner_ok(info):
+        raise CheckpointError("audit checkpoint must be an owner-only regular file")
+    if not _checkpoint_size_ok(info.st_size):
+        raise CheckpointError("audit checkpoint size is out of bounds")
+    return info
+
+
+def _read_checkpoint_bytes(path):
+    """Read one bounded checkpoint without following symlinks."""
+    _checkpoint_file_info(path)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        raise CheckpointError("audit checkpoint is unavailable") from error
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_size > MAX_CHECKPOINT_FILE_BYTES
+        ):
+            raise CheckpointError("audit checkpoint changed or is invalid")
+        chunks = []
+        remaining = MAX_CHECKPOINT_FILE_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError as error:
+        raise CheckpointError("audit checkpoint could not be read") from error
+    finally:
+        os.close(descriptor)
+    raw = b"".join(chunks)
+    if len(raw) > MAX_CHECKPOINT_FILE_BYTES:
+        raise CheckpointError("audit checkpoint is too large")
+    return raw
+
+
+def _decode_checkpoint_json(raw):
+    """Decode strict UTF-8 JSON for one checkpoint object."""
+    try:
+        parsed = json.loads(
+            raw.decode("utf-8"),
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_strict_object,
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise CheckpointError("audit checkpoint is not valid JSON") from error
+    if not isinstance(parsed, dict):
+        raise CheckpointError("audit checkpoint must contain a JSON object")
+    return parsed
+
+
+def _record_checkpoint(parsed):
+    """Construct and validate one checkpoint from an exact parsed mapping."""
+    if set(parsed) != CHECKPOINT_FIELDS:
+        raise CheckpointError("audit checkpoint has missing or unknown fields")
+    checkpoint = AuditCheckpoint(
+        log_id=parsed["log_id"],
+        entry_count=parsed["entry_count"],
+        chain_head=parsed["chain_head"],
+        issued_ns=parsed["issued_ns"],
+        signer_id=parsed["signer_id"],
+        signature=parsed["signature"],
+        version=parsed["version"],
+    )
+    return _validate_checkpoint(checkpoint)
+
+
+def load_checkpoint(path):
+    """Load and validate one canonical owner-only signed checkpoint file."""
+    source = _checkpoint_path(path, "audit checkpoint path")
+    raw = _read_checkpoint_bytes(source)
+    checkpoint = _record_checkpoint(_decode_checkpoint_json(raw))
+    if _canonical_bytes(_checkpoint_mapping(checkpoint)) + b"\n" != raw:
+        raise CheckpointError("audit checkpoint is not canonical")
+    return checkpoint
+
+
+def _fsync_directory(path):
+    """Persist a checkpoint directory entry after atomic replacement."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(path, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def save_checkpoint(checkpoint, path):
+    """Atomically publish one validated owner-only checkpoint file."""
+    _validate_checkpoint(checkpoint)
+    destination = _checkpoint_path(path, "audit checkpoint path")
+    if not destination.parent.is_dir():
+        raise CheckpointError("audit checkpoint parent directory is missing")
+    if os.path.lexists(destination):
+        info = os.lstat(destination)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise CheckpointError("audit checkpoint destination is unsafe")
+    data = _canonical_bytes(_checkpoint_mapping(checkpoint)) + b"\n"
+    temporary = None
+    try:
+        descriptor, name = tempfile.mkstemp(
+            prefix=".nerfs-audit-checkpoint-", dir=str(destination.parent)
+        )
+        temporary = Path(name)
+        try:
+            os.fchmod(descriptor, 0o600)
+            _append_bytes(descriptor, data)
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        os.replace(temporary, destination)
+        temporary = None
+        _fsync_directory(destination.parent)
+    except OSError as error:
+        raise CheckpointError("audit checkpoint could not be written") from error
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def _validated_signer(signer):
+    """Require one structured checkpoint signer with a valid log label."""
+    if not isinstance(signer, CheckpointSigner):
+        raise TypeError("signer must be a CheckpointSigner")
+    _require_log_id(signer.log_id)
+    return signer
+
+
+def _checkpoint_time(now_ns):
+    """Accept a bounded timestamp or read the broker boot clock."""
+    value = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if now_ns is None else now_ns
+    return _require_checkpoint_int(value, "now_ns")
+
+
+def sign_checkpoint(log_path, signer, now_ns=None):
+    """Sign the current verified chain head as one domain-separated checkpoint."""
+    signer = _validated_signer(signer)
+    records = AuditLog(log_path).read_records()
+    chain_head = records[-1]["record_hash"] if records else GENESIS_HASH
+    from workspace_origin import public_key_id, sign_message, verify_message
+    signer_id = public_key_id(signer.public_key)
+    body = {
+        "version": CHECKPOINT_VERSION,
+        "log_id": signer.log_id,
+        "entry_count": len(records),
+        "chain_head": chain_head,
+        "issued_ns": _checkpoint_time(now_ns),
+        "signer_id": signer_id,
+    }
+    message = CHECKPOINT_DOMAIN + _canonical_bytes(body)
+    signature = sign_message(signer.private_key, message)
+    if not verify_message(signer.public_key, message, signature):
+        raise CheckpointError("private key does not match the checkpoint public key")
+    checkpoint = AuditCheckpoint(
+        signer.log_id, len(records), chain_head, body["issued_ns"], signer_id,
+        signature.hex(),
+    )
+    return _validate_checkpoint(checkpoint)
+
+
+def verify_checkpoint(checkpoint, public_key_path, expected_log_id=None):
+    """Verify a checkpoint's signature, signer ID and optional log label."""
+    _validate_checkpoint(checkpoint)
+    if expected_log_id is not None:
+        _require_log_id(expected_log_id)
+        if checkpoint.log_id != expected_log_id:
+            raise CheckpointError("audit checkpoint log_id mismatch")
+    from workspace_origin import public_key_id, verify_message
+    if public_key_id(public_key_path) != checkpoint.signer_id:
+        raise CheckpointError("audit checkpoint signer_id does not match public key")
+    signature = bytes.fromhex(checkpoint.signature)
+    if not verify_message(public_key_path, _checkpoint_message(checkpoint), signature):
+        raise CheckpointError("audit checkpoint signature is invalid")
+    return checkpoint
+
+
+def verify_log_prefix(log_path, checkpoint):
+    """Require the verified log to contain the checkpoint's exact chain prefix."""
+    _validate_checkpoint(checkpoint)
+    records = AuditLog(log_path).read_records()
+    if checkpoint.entry_count > len(records):
+        raise CheckpointError("audit log is shorter than its signed checkpoint")
+    if checkpoint.entry_count == 0:
+        if checkpoint.chain_head != GENESIS_HASH:
+            raise CheckpointError("empty checkpoint must bind the genesis hash")
+    elif records[checkpoint.entry_count - 1]["record_hash"] != checkpoint.chain_head:
+        raise CheckpointError("audit log does not contain the signed checkpoint head")
+    return len(records)
+
+
+def verify_log_against_checkpoint(log_path, checkpoint_path, public_key_path,
+                                  expected_log_id=None):
+    """Verify checkpoint authenticity and its prefix inside the full audit log."""
+    checkpoint = load_checkpoint(checkpoint_path)
+    verify_checkpoint(checkpoint, public_key_path, expected_log_id)
+    verify_log_prefix(log_path, checkpoint)
+    return checkpoint
+
+
+def initialize_checkpoint(log_path, checkpoint_path, signer, now_ns=None):
+    """Create one signed genesis checkpoint only for an absent empty log."""
+    signer = _validated_signer(signer)
+    destination = _checkpoint_path(checkpoint_path, "audit checkpoint path")
+    if os.path.lexists(destination):
+        raise CheckpointError("audit checkpoint already exists")
+    if AuditLog(log_path).read_records():
+        raise CheckpointError("audit log is not empty; use update_checkpoint")
+    checkpoint = sign_checkpoint(log_path, signer, now_ns=now_ns)
+    save_checkpoint(checkpoint, destination)
+    return checkpoint
+
+
+def update_checkpoint(log_path, checkpoint_path, signer, *,
+                      previous_public_key_path=None):
+    """Verify an existing checkpoint prefix, then sign and publish a newer head."""
+    signer = _validated_signer(signer)
+    destination = _checkpoint_path(checkpoint_path, "audit checkpoint path")
+    previous = None
+    if os.path.lexists(destination):
+        previous = load_checkpoint(destination)
+        verify_key = previous_public_key_path or signer.public_key
+        verify_checkpoint(previous, verify_key, signer.log_id)
+        verify_log_prefix(log_path, previous)
+    checkpoint = sign_checkpoint(log_path, signer)
+    if previous is not None and checkpoint.entry_count < previous.entry_count:
+        raise CheckpointError("refusing to move the audit checkpoint backward")
+    save_checkpoint(checkpoint, destination)
+    return checkpoint

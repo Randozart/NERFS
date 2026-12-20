@@ -91,6 +91,7 @@ class SessionPaths:
     public_key: Path
     trust_store: Path
     audit_log: Path
+    audit_checkpoint: Path
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ def build_command(paths, case):
         "--public-key", str(paths.public_key),
         "--trust-store", str(paths.trust_store),
         "--broker", str(paths.broker), "--audit-log", str(paths.audit_log),
+        "--audit-checkpoint", str(paths.audit_checkpoint),
         "--sandbox", case.sandbox,
     ]
     if case.landlock:
@@ -170,6 +172,32 @@ def check_success(result, paths):
     for endpoint in ("operator.sock", "client.sock"):
         require(not (paths.state / endpoint).exists(),
                 f"signed session left {endpoint}")
+
+
+def check_checkpoint(paths):
+    """Require a valid signed checkpoint at the final verified head."""
+    checkpoint = audit.verify_log_against_checkpoint(
+        paths.audit_log, paths.audit_checkpoint, paths.public_key,
+        expected_log_id="ws-session",
+    )
+    logs = audit.AuditLog(paths.audit_log)
+    head = logs.chain_head()
+    require(checkpoint.chain_head == head, "checkpoint head does not match audit log")
+    require(checkpoint.entry_count == len(logs.read_records()),
+            "checkpoint entry count does not match audit log")
+    return checkpoint
+
+
+def check_checkpoint_rollback(paths, checkpoint):
+    """Require an empty/truncated log copy to fail against the checkpoint."""
+    truncated = paths.root / "truncated-audit.jsonl"
+    truncated.write_bytes(b"")
+    truncated.chmod(0o600)
+    try:
+        audit.verify_log_prefix(truncated, checkpoint)
+    except audit.CheckpointError:
+        return
+    raise RuntimeError("truncated audit log passed its signed checkpoint")
 
 
 def run_case(paths, case):
@@ -222,9 +250,15 @@ def prepare_paths(binaries, root):
     launcher_id = origin.generate_keypair(private, public)
     store = root / "trust.json"
     trust.enroll_public_key(store, public)
+    audit_log = root / "audit.jsonl"
+    checkpoint = root / "audit-checkpoint.json"
+    audit.initialize_checkpoint(
+        audit_log, checkpoint,
+        audit.CheckpointSigner("ws-session", private, public),
+    )
     session_paths = SessionPaths(
         binaries / "nerfs-session", binaries / "nerfs-broker", root,
-        state, work, private, public, store, root / "audit.jsonl",
+        state, work, private, public, store, audit_log, checkpoint,
     )
     return session_paths, launcher_id
 
@@ -239,9 +273,11 @@ def main(binaries):
         check_success(result, paths)
         check_challenge_consumed(paths.state)
         check_audit(paths.audit_log, "ws-session", launcher_id)
+        checkpoint = check_checkpoint(paths)
+        check_checkpoint_rollback(paths, checkpoint)
         check_replayed_grant(paths, "1")
         check_replayed_grant(paths, "2")
-    print("Challenge origin, session binding, seccomp and replay rejection passed.")
+    print("Challenge origin, session binding, seccomp, checkpoint and replay rejection passed.")
 
 
 if __name__ == "__main__":

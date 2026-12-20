@@ -177,10 +177,13 @@ sockets or derives the Briev scope:
 nerfs-broker STATE --client-uid UID \
     --trust-store TRUST.json --session-id SESSION \
     --challenge-path CHALLENGE.json --origin-grant GRANT.json \
-    --session-token-file TOKEN --audit-log AUDIT.jsonl
+    --session-token-file TOKEN --audit-log AUDIT.jsonl \
+    --audit-checkpoint CHECKPOINT.json
 ```
 
-`--session-token-file` is mandatory in trust-store mode. The direct
+`--session-token-file` is mandatory in trust-store mode, and a trust-store
+session that enables `--audit-log` must also supply `--audit-checkpoint` or
+an existing non-empty log cannot be accepted. The direct
 `--origin-grant`/`--origin-public-key`/`--session-nonce` bundle remains an
 explicit lab fallback and is rejected when mixed with trust-store flags.
 
@@ -215,11 +218,17 @@ the inherited `NERFS_SESSION_TOKEN_FD` descriptor. The broker consumes only
 the token in constant time and records binding per Unix connection. The token
 value is excluded from logs, audit records and environment values.
 
-[workspace_audit.py](../../workspace_audit.py) now writes SHA-256
-`previous_hash` and `record_hash` fields and verifies the chain on read.
-Ordinary field edits, reordering, insertion and middle deletion fail closed.
-Because the chain is unkeyed, whole-tail truncation requires an externally
-retained head; that retention mechanism is still an operational gap.
+[workspace_audit.py](../../workspace_audit.py) writes SHA-256 `previous_hash`
+and `record_hash` fields and verifies the chain on read. Ordinary field
+edits, reordering, insertion and middle deletion fail closed. Signed audit
+checkpoints add a domain-separated Ed25519 statement binding the log label,
+entry count and chain head. The broker verifies a pinned checkpoint and its
+prefix inside the current log before binding sockets; a shorter or rewritten
+log fails closed. `nerfs-session` updates the checkpoint after a clean broker
+shutdown, while `nerfs-audit init`, `checkpoint`, `verify` and `verify-chain`
+support manual operation. The raw chain remains unkeyed and a checkpoint file
+must still be retained outside the affected host; automatic remote retention
+and reconciliation are open.
 
 ## Hardened lab session launcher
 

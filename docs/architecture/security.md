@@ -109,10 +109,14 @@ name to still exist, so rename or unlink fails closed.
 
 [workspace_audit.py](../../workspace_audit.py) chains each canonical record
 with SHA-256 `previous_hash` and `record_hash`, and `read_records()` verifies
-the full chain. The chain detects field edits, reordering, insertion and
-middle deletion. It is unkeyed: whole-tail truncation is only detectable if
-an operator retains the chain head outside the affected host. That external
-retention and reconciliation mechanism remains open.
+the full chain. Signed audit checkpoints add an Ed25519 statement over a
+domain-separated canonical body containing the log label, entry count and
+chain head. The broker verifies a pinned checkpoint signature and requires
+the current verified log to contain that exact chain prefix before binding
+any socket. This detects whole-tail truncation and rollback when a newer
+signed checkpoint exists. The raw chain is still unkeyed; the checkpoint
+file must be retained outside the affected host, and automatic remote
+retention, reconciliation and device-bound checkpoint signing remain open.
 
 ### Launcher and kernel controls
 
@@ -143,8 +147,8 @@ the QEMU smoke exercises distinct-UID setpriv execution, inherited token
 binding, seccomp denial, challenge-origin verification, audit chaining and
 replay rejection. The remaining production gaps are concrete: no WSL/Wine
 facade, no hardware-bound key, no trusted operator display, no independent
-management-plane recovery, and no keyed audit root or policy for retaining
-audit heads outside the affected host. Routine lab tasks do not require a
+management-plane recovery, and no automated external retention/reconciliation
+policy for signed audit checkpoints. Routine lab tasks do not require a
 USB device or keyboard mash; those are optional admission rituals, not
 identity factors. Do not put real credentials or host data in these
 synthetic fixtures.

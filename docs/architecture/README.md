@@ -49,7 +49,10 @@ of files. [workspace_origin.py](../../workspace_origin.py) signs and verifies
 launcher origin grants with OpenSSL Ed25519;
 [workspace_trust.py](../../workspace_trust.py) owns enrolled key rotation,
 revocation and broker challenges; [workspace_access.py](../../workspace_access.py)
-binds protected reads to the compiled Briev decision;
+binds protected reads to the compiled Briev decision; [workspace_audit.py](../../workspace_audit.py)
+chains records and verifies signed rollback checkpoints, exposed through
+`nerfs-audit`; [workspace_trust_cli.py](../../workspace_trust_cli.py) exposes
+enrollment, revocation and verification as `nerfs-trust`;
 [workspace_session_binding.py](../../workspace_session_binding.py) passes a
 per-session bearer capability through an inherited memfd; and
 [workspace_seccomp.py](../../workspace_seccomp.py) generates classic-BPF

@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import workspace_audit as audit
 import workspace_isolation as isolation
 import workspace_origin as origin
 import workspace_session as session
@@ -379,6 +380,73 @@ class SessionTrustAndSeccompTests(SessionFixture):
             session.prepare_session(bad)
         with self.assertRaises(ValueError):
             session.prepare_session(self.config(trust_store=config.trust_store))
+
+    def test_trust_audit_requires_existing_signed_checkpoint(self):
+        """Require a signed checkpoint anchor whenever trusted audit is enabled."""
+        log_path = self.root / "audit.jsonl"
+        missing = self.root / "missing-checkpoint.json"
+        config, _private, _public, _store, _launcher_id = self.trust_config(
+            audit_log=log_path,
+        )
+        with self.assertRaisesRegex(ValueError, "require --audit-checkpoint"):
+            session.prepare_session(config)
+        config = replace_config(
+            config, audit_checkpoint=missing,
+        )
+        with self.assertRaisesRegex(session.SessionError, "missing"):
+            session.prepare_session(config)
+
+    def test_checkpoint_broker_flags_depend_on_verification_anchor(self):
+        """Use trust-store checkpoint verification and direct public-key fallback."""
+        log_path = self.root / "audit.jsonl"
+        checkpoint = self.root / "checkpoint.json"
+        config, private, public, _store, _launcher_id = self.trust_config(
+            audit_log=log_path, audit_checkpoint=checkpoint,
+        )
+        audit.initialize_checkpoint(
+            log_path, checkpoint,
+            audit.CheckpointSigner(config.workspace, private, public),
+        )
+        prepared = session.prepare_session(config)
+        command = session.broker_command(Path("/usr/bin/nerfs-broker"), config, prepared)
+        self.assertIn("--audit-checkpoint", command)
+        self.assertIn("--audit-log-id", command)
+        self.assertIn(config.workspace, command)
+        self.assertNotIn("--audit-public-key", command)
+        direct = replace_config(config, trust_store=None)
+        direct_prepared = session.prepare_session(direct)
+        direct_command = session.broker_command(
+            Path("/usr/bin/nerfs-broker"), direct, direct_prepared,
+        )
+        self.assertIn("--audit-public-key", direct_command)
+
+    def test_launcher_updates_checkpoint_and_refuses_log_rollback(self):
+        """Advance the signed external head after broker output; deny truncation."""
+        log_path = self.root / "audit.jsonl"
+        checkpoint = self.root / "checkpoint.json"
+        config, private, public, _store, _launcher_id = self.trust_config(
+            audit_log=log_path, audit_checkpoint=checkpoint,
+        )
+        audit.initialize_checkpoint(
+            log_path, checkpoint,
+            audit.CheckpointSigner(config.workspace, private, public),
+        )
+        prepared = session.prepare_session(config)
+        records = audit.AuditLog(log_path)
+        record = records.append({
+            "timestamp_ns": 10, "event": "grant", "decision": "allowed",
+            "workspace_id": config.workspace, "operation": config.operation,
+        })
+        session._update_audit_checkpoint(config, prepared)
+        verified = audit.verify_log_against_checkpoint(
+            log_path, checkpoint, public, expected_log_id=config.workspace,
+        )
+        self.assertEqual(verified.entry_count, 1)
+        self.assertEqual(verified.chain_head, record["record_hash"])
+        log_path.write_bytes(b"")
+        log_path.chmod(0o600)
+        with self.assertRaisesRegex(session.SessionError, "checkpoint"):
+            session._update_audit_checkpoint(config, prepared)
 
     def test_complete_challenge_binds_grant_to_nonce_and_enrolled_key(self):
         """Read the broker challenge, sign it and verify the resulting grant."""

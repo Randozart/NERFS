@@ -104,11 +104,15 @@ dirty close discards staged bytes, a stale generation returns `ESTALE`, and
 the operator can resolve durable receipts with `node_receipt`. See
 [the write contract](docs/architecture/writes.md#mounted-node-namespace).
 
-For a signed launcher session, enroll the launcher public key in an
-owner-only trust store first:
+For a signed launcher session, create and enroll the launcher key, then
+initialize the signed audit checkpoint if audit logging is enabled:
 
 ```sh
-python3 -B -c 'import workspace_trust as t; t.enroll_public_key("trust.json", "launcher.pub")'
+nerfs-trust keygen launcher.pem launcher.pub
+nerfs-trust enroll trust.json launcher.pub
+nerfs-audit init audit.jsonl \
+  --log-id ws-demo --checkpoint audit-head.json \
+  --signing-key launcher.pem --public-key launcher.pub
 ```
 
 `nerfs-session` then creates an operator-owned state tree, starts the broker
@@ -128,16 +132,22 @@ nerfs-session --client-uid 100001 \
   --state /path/to/operator-state --workspace-dir /path/to/client-work \
   --signing-key /path/to/launcher.pem --public-key /path/to/launcher.pub \
   --trust-store /path/to/trust.json \
+  --audit-log /path/to/audit.jsonl --audit-checkpoint /path/to/audit-head.json \
   --sandbox setpriv -- /bin/sh
 ```
 
 The broker-issued challenge binds the session ID, nonce, client UID and
 boot-clock window; the signed grant adds workspace, operation, prefix, uses
-and deadline. Challenge files are consumed once and no broker socket is bound
-before verification. `--no-seccomp` exists for lab diagnosis. Omitting
-`--trust-store` keeps the explicit ephemeral-key/direct lab fallback. A
-software key, optional namespaces and a local audit chain are not hardware
-identity or independent recovery; see
+and deadline. Challenge files are consumed once, the pinned audit checkpoint
+must be a signed prefix of the existing log, and no broker socket is bound
+before both checks pass. After a clean shutdown the launcher signs the new
+audit head into the checkpoint. `nerfs-audit verify` checks the signature and
+log prefix later, and `nerfs-audit checkpoint` updates the pin for a manual
+broker run. `--no-seccomp` exists for lab diagnosis. Omitting `--trust-store`
+keeps the explicit ephemeral-key/direct lab fallback. A software key, optional
+namespaces and a local checkpoint file are not hardware identity or
+independent recovery; externally retaining the signed checkpoint is still the
+operator's responsibility. See
 [signed origin and isolation](docs/architecture/security.md) and
 [incident access](docs/architecture/incident-access.md) for the remaining
 production limits.
