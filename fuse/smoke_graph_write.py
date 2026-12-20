@@ -5,7 +5,7 @@ import errno
 import os
 from pathlib import Path
 
-from workspace_nodes import REPLACE, Storage, Views
+from workspace_nodes import CREATE, DELETE, RENAME, REPLACE, Storage, Views
 
 
 def expect_stale(fd):
@@ -48,6 +48,38 @@ def main():
     assert [(row[2], row[3], row[4]) for row in events] == [
         (REPLACE, 3, "report"), (REPLACE, 4, "report")
     ]
+    check_editor_save(Path("/mnt-graph"))
+
+
+def check_editor_save(mount):
+    """Write, sync and atomically replace an existing branch file."""
+    directory = mount / "work"
+    original = directory / "report"
+    temporary = directory / ".report.tmp"
+    assert sorted(os.listdir(directory)) == ["report"]
+    stale = os.open(original, os.O_RDWR)
+    with temporary.open("xb", buffering=0) as writer:
+        writer.write(b"editor save")
+        os.fsync(writer.fileno())
+    assert original.read_bytes() == b"after"
+    os.replace(temporary, original)
+    assert sorted(os.listdir(directory)) == ["report"]
+    assert original.read_bytes() == b"editor save"
+    assert os.read(stale, 20) == b"after"
+    os.pwrite(stale, b"stale", 0)
+    expect_stale(stale)
+    assert (mount / "label").read_bytes() == b"synthetic"
+    try:
+        os.replace(original, mount / "label")
+    except OSError as error:
+        assert error.errno in {errno.EXDEV, errno.EACCES, errno.EPERM}
+    else:
+        raise AssertionError("replaced a synthetic entry")
+    original.unlink()
+    assert not list(directory.iterdir())
+    assert Storage("/native.sqlite").snapshot("report") == (2, b"persistent")
+    events = Views("/branch.sqlite").commit_events()
+    assert [row[2] for row in events] == [REPLACE, REPLACE, CREATE, REPLACE, RENAME, DELETE]
 
 
 if __name__ == "__main__":

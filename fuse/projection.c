@@ -5,6 +5,7 @@
 #include <fuse.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <linux/fs.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,7 +28,7 @@ extern int64_t projection_observed(int64_t mask, int64_t operation);
 extern int64_t projection_matches(int64_t operation, int64_t expected, int64_t inode,
                                   int64_t target, int64_t result, int64_t outcome);
 
-enum node_kind { DIRECTORY, FILE_NODE, PORTAL, NATIVE };
+enum node_kind { DIRECTORY, FILE_NODE, PORTAL, NATIVE, NATIVE_DIR };
 
 struct node {
     const char *path;
@@ -43,6 +44,12 @@ static size_t count = 1;
 static char strings[MAX_MANIFEST + 2 * MAX_NODES];
 static size_t strings_used;
 static char targets[MAX_NODES][4096];
+static size_t native_directory;
+
+// Both directory kinds have ordinary Linux parent semantics.
+static int is_directory(enum node_kind kind) {
+    return kind == DIRECTORY || kind == NATIVE_DIR;
+}
 
 enum operation { RESOLVE = 1, LIST = 2, OPEN = 4, READ = 8, FOLLOW = 16 };
 static int event_fd = -1;
@@ -140,7 +147,8 @@ static int64_t add_node(int64_t path_address, int64_t path_size,
     const char *text = (const char *)(intptr_t)text_address;
     size_t path_length = path_size;
     size_t text_length = text_size;
-    if ((kind == NATIVE && !native_endpoint) || lookup(path)) return -1;
+    if (((kind == NATIVE || kind == NATIVE_DIR) && !native_endpoint) ||
+        (kind == NATIVE_DIR && native_directory) || lookup(path)) return -1;
     if (count >= MAX_NODES || text_length > MAX_MANIFEST ||
         path_length + text_length + 2 > sizeof(strings) - strings_used) return -1;
 
@@ -160,6 +168,7 @@ static int64_t add_node(int64_t path_address, int64_t path_size,
         .parent = parent, .length = text_length, .kind = kind,
         .content = text ? keep_string(text, text_length) : NULL
     };
+    if (kind == NATIVE_DIR) native_directory = count;
     return 0;
 }
 
@@ -215,28 +224,61 @@ static int load_configuration(const char *name, int (*parse)(const char *)) {
 static void metadata(size_t inode, struct stat *st) {
     const struct node *node = &nodes[inode - 1];
     *st = (struct stat){
-        .st_ino = inode, .st_mode = node->kind == DIRECTORY ? S_IFDIR | 0555 :
+        .st_ino = inode, .st_mode = is_directory(node->kind) ?
+                     S_IFDIR | (node->kind == NATIVE_DIR ? 0700 : 0555) :
                      node->kind == PORTAL ? S_IFLNK | 0777 :
                      S_IFREG | (node->kind == NATIVE ? 0600 : 0444),
-        .st_nlink = node->kind == DIRECTORY ? 2 : 1, .st_uid = getuid(), .st_gid = getgid(),
+        .st_nlink = is_directory(node->kind) ? 2 : 1, .st_uid = getuid(), .st_gid = getgid(),
         .st_size = (off_t)node->length, .st_blksize = 4096,
         .st_blocks = (blkcnt_t)((node->length + 511) / 512)
     };
     if (node->kind == DIRECTORY)
         for (size_t i = inode; i < count; ++i)
-            if (nodes[i].parent == inode && nodes[i].kind == DIRECTORY) ++st->st_nlink;
+            if (nodes[i].parent == inode && is_directory(nodes[i].kind)) ++st->st_nlink;
+}
+
+// Only direct children of the declared native directory have mutable names.
+static const char *mutable_name(const char *path) {
+    if (!native_directory || !path) return NULL;
+    const char *directory = nodes[native_directory - 1].path;
+    size_t length = strlen(directory);
+    if (strncmp(path, directory, length) || path[length] != '/') return NULL;
+    const char *name = path + length + 1;
+    if (!*name || strlen(name) > 255 || strchr(name, '/') ||
+        !strcmp(name, ".") || !strcmp(name, "..")) return NULL;
+    return name;
+}
+
+// Dynamic entries let FUSE assign inode numbers independently of fixture IDs.
+static void native_metadata(struct stat *st, size_t length) {
+    *st = (struct stat){.st_mode = S_IFREG | 0600, .st_nlink = 1,
+        .st_uid = getuid(), .st_gid = getgid(), .st_size = length,
+        .st_blksize = 4096, .st_blocks = (length + 511) / 512};
 }
 
 // Ordinary immutable handles are small inode numbers; native handles own snapshots.
 static struct native_handle *native_of(struct fuse_file_info *fi) {
-    return fi && fi->fh > MAX_NODES ? (struct native_handle *)(uintptr_t)fi->fh : NULL;
+    return fi && fi->fh > MAX_NODES && !(fi->fh & 1)
+        ? (struct native_handle *)(uintptr_t)fi->fh : NULL;
 }
 
 // Resolve a pathname to metadata, including negative lookup outcomes.
 static int attributes(const char *path, struct stat *st, struct fuse_file_info *fi) {
     struct native_handle *handle = native_of(fi);
-    size_t inode = handle ? handle->inode : fi && fi->fh ? fi->fh : lookup(path);
-    if (!inode) return observed(RESOLVE, 0, -ENOENT);
+    size_t inode = handle ? handle->inode : fi && fi->fh > MAX_NODES
+        ? native_directory : fi && fi->fh ? fi->fh : path ? lookup(path) : 0;
+    if (!inode) {
+        const char *name = handle ? handle->name : mutable_name(path);
+        if (!name) return observed(RESOLVE, 0, -ENOENT);
+        struct native_handle snapshot;
+        if (!handle) {
+            int result = native_fetch(name, &snapshot);
+            if (result) return observed(RESOLVE, 0, result);
+            handle = &snapshot;
+        }
+        native_metadata(st, handle->data.size);
+        return observed(RESOLVE, 0, 0);
+    }
     metadata(inode, st);
     if (nodes[inode - 1].kind == NATIVE) {
         struct native_handle snapshot;
@@ -252,16 +294,17 @@ static int attributes(const char *path, struct stat *st, struct fuse_file_info *
 }
 
 // Pin one generation and byte buffer for the lifetime of a native open.
-static int open_native(size_t inode, struct fuse_file_info *fi) {
+static int open_native(size_t inode, const char *name, struct fuse_file_info *fi, int create) {
     if (fi->flags & (O_APPEND | O_SYNC)) return -EOPNOTSUPP;
     struct native_handle *handle = calloc(1, sizeof(*handle));
     if (!handle) return -ENOMEM;
-    int result = native_fetch(nodes[inode - 1].content, handle);
+    int result = create ? native_namespace(1, name, NULL, 0, handle) : native_fetch(name, handle);
     if (result) {
         free(handle);
         return result;
     }
     handle->inode = inode;
+    strcpy(handle->name, name);
     handle->writable = (fi->flags & O_ACCMODE) != O_RDONLY;
     if (handle->writable && (fi->flags & O_TRUNC)) native_resize(handle, 0);
     fi->fh = (uintptr_t)handle;
@@ -269,20 +312,60 @@ static int open_native(size_t inode, struct fuse_file_info *fi) {
     return 0;
 }
 
+// Capture the directory stream so changes cannot shift its resume offsets.
+static int open_directory(const char *path, struct fuse_file_info *fi) {
+    size_t inode = lookup(path);
+    if (!inode) return -ENOENT;
+    if (!is_directory(nodes[inode - 1].kind)) return -ENOTDIR;
+    if (inode != native_directory) return 0;
+    struct node_list *list = calloc(1, sizeof(*list));
+    if (!list) return -ENOMEM;
+    int result = nodes_list(native_endpoint, list);
+    if (result) free(list);
+    else fi->fh = (uintptr_t)list | 1;
+    return result;
+}
+
+// Release the snapshot captured at opendir.
+static int release_directory(const char *path, struct fuse_file_info *fi) {
+    (void)path;
+    if (fi->fh) {
+        struct node_list *list = (struct node_list *)((uintptr_t)fi->fh & ~(uintptr_t)1);
+        nodes_list_free(list);
+        free(list);
+    }
+    return 0;
+}
+
+// List the same native names at every continuation of this directory handle.
+static int native_entries(void *out, fuse_fill_dir_t fill, off_t off,
+                          struct fuse_file_info *fi) {
+    if (!fi || !fi->fh) return -EIO;
+    const struct node_list *list = (const struct node_list *)((uintptr_t)fi->fh & ~(uintptr_t)1);
+    for (size_t i = off > 2 ? (size_t)off - 2 : 0; i < list->count; ++i) {
+        const struct node_summary *entry = &list->items[i];
+        if (strlen(entry->name) > 255) continue;
+        struct stat st;
+        native_metadata(&st, entry->length);
+        if (fill(out, entry->name, &st, (off_t)i + 3, 0)) break;
+    }
+    return 0;
+}
+
 // Preserve listing offsets even if the caller's buffer fills.
 static int entries(const char *path, void *out, fuse_fill_dir_t fill, off_t off,
                    struct fuse_file_info *fi, enum fuse_readdir_flags flags) {
-    (void)fi;
     (void)flags;
     size_t inode = lookup(path);
     if (!inode) return observed(LIST, 0, -ENOENT);
-    if (nodes[inode - 1].kind != DIRECTORY) return observed(LIST, inode, -ENOTDIR);
+    if (!is_directory(nodes[inode - 1].kind)) return observed(LIST, inode, -ENOTDIR);
     if (off < 0) return observed(LIST, inode, -EINVAL);
     struct stat st;
     metadata(inode, &st);
     if (off == 0 && fill(out, ".", &st, 1, 0)) return observed(LIST, inode, 0);
     metadata(inode == 1 ? 1 : nodes[inode - 1].parent, &st);
     if (off <= 1 && fill(out, "..", &st, 2, 0)) return observed(LIST, inode, 0);
+    if (inode == native_directory) return observed(LIST, inode, native_entries(out, fill, off, fi));
     for (size_t i = inode; i < count; ++i) {
         if (!projection_listed(i + 1, nodes[i].parent, inode, off)) continue;
         metadata(i + 1, &st);
@@ -294,14 +377,40 @@ static int entries(const char *path, void *out, fuse_fill_dir_t fill, off_t off,
 // Bind a read-only open to an immutable inode.
 static int open_file(const char *path, struct fuse_file_info *fi) {
     size_t inode = lookup(path);
-    if (!inode) return observed(OPEN, 0, -ENOENT);
-    if (nodes[inode - 1].kind == NATIVE) return observed(OPEN, inode, open_native(inode, fi));
+    if (!inode) {
+        const char *name = mutable_name(path);
+        return observed(OPEN, 0, name ? open_native(0, name, fi, 0) : -ENOENT);
+    }
+    if (nodes[inode - 1].kind == NATIVE)
+        return observed(OPEN, inode, open_native(inode, nodes[inode - 1].content, fi, 0));
     if (nodes[inode - 1].kind != FILE_NODE)
-        return observed(OPEN, inode, nodes[inode - 1].kind == DIRECTORY ? -EISDIR : -ELOOP);
+        return observed(OPEN, inode, is_directory(nodes[inode - 1].kind) ? -EISDIR : -ELOOP);
     if ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_APPEND | O_TRUNC)))
         return observed(OPEN, inode, -EROFS);
     fi->fh = inode;
     return observed(OPEN, inode, 0);
+}
+
+// Only the declared mutable directory accepts new regular files.
+static int create_file(const char *path, mode_t mode, struct fuse_file_info *fi) {
+    (void)mode;
+    const char *name = mutable_name(path);
+    return name ? open_native(0, name, fi, 1) : -EROFS;
+}
+
+// Remove a native object without modifying graph fixture entries.
+static int unlink_file(const char *path) {
+    const char *name = mutable_name(path);
+    return name ? native_namespace(6, name, NULL, 0, NULL) : -EROFS;
+}
+
+// Restrict atomic replacement to the same declared native directory.
+static int rename_file(const char *from, const char *to, unsigned int flags) {
+    const char *source = mutable_name(from);
+    const char *target = mutable_name(to);
+    if (!source || !target) return -EXDEV;
+    if (flags & ~RENAME_NOREPLACE) return -EOPNOTSUPP;
+    return native_namespace(5, source, target, flags & RENAME_NOREPLACE, NULL);
 }
 
 // Return the relative destination to the kernel's symlink resolver.
@@ -322,9 +431,8 @@ static int read_file(const char *path, char *out, size_t size, off_t off,
     (void)path;
     struct native_handle *handle = native_of(fi);
     size_t inode = handle ? handle->inode : fi->fh;
-    const struct node *node = &nodes[inode - 1];
-    const void *bytes = handle ? (const void *)handle->data.bytes : node->content;
-    size_t length = handle ? handle->data.size : node->length;
+    const void *bytes = handle ? (const void *)handle->data.bytes : nodes[inode - 1].content;
+    size_t length = handle ? handle->data.size : nodes[inode - 1].length;
     if (off < 0) return observed(READ, inode, -EINVAL);
     size_t available = projection_read(length, off, size > MAX_MANIFEST ? MAX_MANIFEST : size);
     if (available) memcpy(out, (const char *)bytes + off, available);
@@ -354,7 +462,8 @@ static int truncate_file(const char *path, off_t size, struct fuse_file_info *fi
     struct native_handle *handle = native_of(fi);
     if (!handle) {
         size_t inode = path ? lookup(path) : 0;
-        return inode && nodes[inode - 1].kind == NATIVE ? -EOPNOTSUPP : -EROFS;
+        return mutable_name(path) || (inode && nodes[inode - 1].kind == NATIVE)
+            ? -EOPNOTSUPP : -EROFS;
     }
     if (!handle->writable) return -EBADF;
     if (handle->failed) return handle->failed;
@@ -370,7 +479,7 @@ static int sync_file(const char *path, int datasync, struct fuse_file_info *fi) 
     struct native_handle *handle = native_of(fi);
     if (!handle) return 0;
     if (handle->dirty && !handle->failed) {
-        handle->failed = native_commit(nodes[handle->inode - 1].content, handle);
+        handle->failed = native_commit(handle->name, handle);
         if (!handle->failed) handle->dirty = 0;
     }
     return handle->failed;
@@ -397,6 +506,11 @@ static void *initialize(struct fuse_conn_info *connection, struct fuse_config *c
     if (native_endpoint) {
         config->attr_timeout = config->entry_timeout = config->negative_timeout = 0;
         connection->want |= connection->capable & FUSE_CAP_ATOMIC_O_TRUNC;
+    }
+    if (native_directory) {
+        config->use_ino = 0;
+        // Native open handles own their snapshots, so libfuse need not rename deleted files.
+        config->hard_remove = 1;
     }
     return NULL;
 }
@@ -427,7 +541,9 @@ int main(int argc, char **argv) {
     }
     const struct fuse_operations ops = {
         .init = initialize, .getattr = attributes, .readdir = entries,
+        .opendir = open_directory, .releasedir = release_directory,
         .open = open_file, .read = read_file, .readlink = read_link,
+        .create = create_file, .unlink = unlink_file, .rename = rename_file,
         .write = write_file, .truncate = truncate_file, .fsync = sync_file,
         .flush = flush_file, .release = release_file
     };

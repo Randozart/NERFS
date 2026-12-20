@@ -257,3 +257,12 @@ export defn nerfs_nodes_observes(kind: Int, selected: Int, any_name: Int,
          (any_name == 1 || source_matches == 1 || target_matches == 1) { term 1; };
     term 0;
 };
+
+// Graph rename permits an occupied destination unless no-replace is requested.
+export defn nerfs_nodes_graph_rename(exists: Int, no_replace: Int)
+    [true]
+    [(term == 0 || term == 1) &&
+     ((term == 1) == (exists == 0 || no_replace == 0))] -> Int {
+    when exists == 0 || no_replace == 0 { term 1; };
+    term 0;
+};

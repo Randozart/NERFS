@@ -212,11 +212,12 @@ Each phase adds a testable capability to the standalone filesystem.
 
 The current standalone mount supports fixed graph projections, relative
 portals and nonblocking callback delivery. Graph entries can bind to
-existing writable native files. Native storage supports
+existing writable native files or expose the flat native namespace in
+one mutable directory. Native storage supports
 binary snapshot export, retained history, branch-local copy-on-write and atomic
 three-way merge and restore through the node console. Its commit feed stores
-pending delivery in the same transaction as the mutation. Mounted
-namespace mutations, sharing base bytes across databases, declarative
+pending delivery in the same transaction as the mutation. Nested
+mutable directories, sharing base bytes across databases, declarative
 reaction actions, graphical file-manager acceptance and performance measurements
 remain open. [Filesystem usage](../../fuse/README.md#configurable-read-only-projections)
 

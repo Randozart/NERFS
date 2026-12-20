@@ -22,7 +22,7 @@ scope-lib: briev
 
 nodes-lib: briev
 	mkdir -p "$(BUILD_DIR)"
-	@out=$$("$(BRIEVC)" build briev/nodes.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (6 own)'
+	@out=$$("$(BRIEVC)" build briev/nodes.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0; printf '%s\n' "$$out" | grep -q 'proven (7 own)'
 
 audit-lib: briev
 	mkdir -p "$(BUILD_DIR)"

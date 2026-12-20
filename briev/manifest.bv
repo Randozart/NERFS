@@ -80,11 +80,15 @@ defn emit_binary(path: String, length: Int, hex: String,
 defn emit_tagged(entry: JsonValue, tag: JsonValue, path: String, length: Int,
                  emit: fn(Int, Int, Int, Int, Int) -> Int) -> Int {
     let name = match tag { StrVal(value) => value, _ => "" };
-    when name != "portal" && name != "hex" && name != "native" { term -1; };
+    when name != "portal" && name != "hex" && name != "native" && name != "native-dir" { term -1; };
     let value = json_get_by_index(entry, 2);
     when is_err(value) { term -1; };
     term match unwrap(value) {
         StrVal(target) => {
+            when name == "native-dir" {
+                when target != "" { term -1; };
+                term CallPtr#(emit, str_to_c(path), length, 0, 0, 4);
+            };
             when name == "hex" { term emit_binary(path, length, target, emit); };
             let size = str_len_bytes(target);
             when name == "native" {

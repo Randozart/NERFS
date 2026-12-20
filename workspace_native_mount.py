@@ -46,7 +46,34 @@ def dispatch(store, request):
         return graph_snapshot(store, request)
     if command == "graph_replace":
         return graph_replace(store, request)
+    if command == "graph_namespace":
+        return graph_namespace(store, request)
     raise ValueError("invalid native node command")
+
+
+def validate_namespace_target(kind, target, no_replace):
+    """Allow a target and replacement flag only on a rename."""
+    if type(no_replace) is not bool:
+        raise ValueError("invalid graph rename fields")
+    if kind == nodes.RENAME:
+        if not isinstance(target, str):
+            raise TypeError("rename requires a destination name")
+        return
+    if target is not None or no_replace:
+        raise ValueError("unexpected graph rename fields")
+
+
+def graph_namespace(store, request):
+    """Validate the graph namespace request before opening a write transaction."""
+    if set(request) != {"command", "kind", "operation", "source", "target", "no_replace"}:
+        raise ValueError("invalid graph namespace fields")
+    kind, target, no_replace = request["kind"], request["target"], request["no_replace"]
+    if type(kind) is not int or kind not in {nodes.CREATE, nodes.RENAME, nodes.DELETE}:
+        raise ValueError("invalid graph namespace kind")
+    validate_namespace_target(kind, target, no_replace)
+    change = nodes.NamespaceRequest(kind, request["source"], target, no_replace)
+    generation, revision = store.graph_namespace(request["operation"], change)
+    return {"generation": generation, "revision": revision}
 
 
 def graph_snapshot(store, request):
@@ -82,6 +109,8 @@ def reply_for(store, packet):
         if not isinstance(request, dict):
             raise TypeError("invalid request")
         reply = dispatch(store, request)
+    except nodes.NameOccupied:
+        reply = {"error": "exists"}
     except nodes.GenerationConflict:
         reply = {"error": "conflict"}
     except LookupError:

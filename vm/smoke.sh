@@ -61,6 +61,9 @@ stage_workspace() {
         install -m755 "$binaries/../libexec/nerfs/workspace_native_mount.py" "$root/usr/bin/nerfs-native-mount"
         install -m755 "$binaries/../libexec/nerfs/workspace_nodes_console.py" "$root/usr/bin/nerfs-nodes"
         install -m644 fuse/smoke_graph_write.py "$root/usr/bin/"
+        if [ "${NERFS_VM_EDITOR:-0}" = 1 ]; then
+            copy_runtime "$(command -v vim)" vim
+        fi
     fi
     install -m4755 "$(command -v fusermount3)" "$root/usr/bin/fusermount3"
     for module in workspace_policy.py workspace_scope.py workspace_broker.py workspace_client.py workspace_record.py workspace_audit.py workspace_nodes.py workspace_nodes_rpc.py workspace_origin.py workspace_trust.py workspace_trust_cli.py workspace_audit_cli.py workspace_access.py workspace_session_binding.py workspace_seccomp.py workspace_isolation.py workspace_session.py; do

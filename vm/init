@@ -109,9 +109,9 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
         nerfs-nodes /native.sqlite fork-view /branch.sqlite
         printf before > /before.txt
         nerfs-nodes /branch.sqlite replace seed report 1 /before.txt
-        printf '%s\n' '[[2,"report"]]' > /commit-rules.json
+        printf '%s\n' '[[0,null]]' > /commit-rules.json
         nerfs-nodes /branch.sqlite set-event-rules /commit-rules.json
-        printf '%s\n' '[["/hall"],["/hall/report","native","report"],["/alias","portal","/hall/report"],["/label","synthetic"]]' > /graph.json
+        printf '%s\n' '[["/hall"],["/hall/report","native","report"],["/alias","portal","/hall/report"],["/label","synthetic"],["/work","native-dir",""]]' > /graph.json
         nerfs-native-mount /branch.sqlite /mnt-graph --manifest /graph.json &
         graph=$!
         deadline=$(( $(cut -d. -f1 /proc/uptime) + 60 ))
@@ -121,6 +121,15 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
             sleep 1
         done
         python3 -u -B /usr/bin/smoke_graph_write.py
+        if [ -x /usr/bin/vim ]; then
+            echo "Checking Vim backup and save"
+            printf 'original\n' | dd of=/mnt-graph/work/vim-note conv=fsync
+            TERM=dumb vim -Nu NONE -i NONE -n -es -V1 \
+                -c 'set backup writebackup backupcopy=no fsync backupskip=' \
+                -c 'call setline(1, "saved by vim")' -c 'wq' /mnt-graph/work/vim-note </dev/null
+            test "$(cat /mnt-graph/work/vim-note)" = 'saved by vim'
+            test "$(cat /mnt-graph/work/vim-note~)" = original
+        fi
         fusermount3 -u /mnt-graph
         wait "$graph"
     fi

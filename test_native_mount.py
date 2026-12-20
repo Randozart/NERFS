@@ -7,11 +7,49 @@ import unittest
 from pathlib import Path
 
 from workspace_native_mount import reply_for
-from workspace_nodes import Storage, Views
+from workspace_nodes import CREATE, RENAME, Storage, Views
 
 
 class NativeMountTests(unittest.TestCase):
     """Check durable native replies and strict separation from proposal commands."""
+
+    def test_graph_rename_replaces_atomically_and_replays_once(self):
+        """Check no-replace, destination identity, and durable rename delivery."""
+        with tempfile.TemporaryDirectory() as directory:
+            store = Storage(Path(directory) / "native.sqlite")
+            store.create("initial", "note", b"before")
+            store.create("temp", "temp", b"after")
+            views = Views(store.path)
+            views.set_commit_rules([[RENAME, "note"]])
+            request = {
+                "command": "graph_namespace", "kind": RENAME, "operation": "rename",
+                "source": "temp", "target": "note", "no_replace": True,
+            }
+            self.assertEqual(json.loads(reply_for(store, json.dumps(request).encode())),
+                             {"error": "exists"})
+            self.assertEqual(store.snapshot("note"), (1, b"before"))
+            request["no_replace"] = False
+            packet = json.dumps(request).encode()
+            for _ in range(2):
+                self.assertEqual(json.loads(reply_for(store, packet)),
+                                 {"generation": 2, "revision": 0})
+            self.assertEqual(store.graph_snapshot("note"), (2, b"after", 2))
+            self.assertIsNone(store.snapshot("temp"))
+            self.assertEqual(len(views.commit_events()), 1)
+
+    def test_graph_create_replays_the_original_revision(self):
+        """An exact create retry cannot pick up the revision of a recreated name."""
+        with tempfile.TemporaryDirectory() as directory:
+            store = Storage(Path(directory) / "native.sqlite")
+            packet = json.dumps({
+                "command": "graph_namespace", "kind": CREATE, "operation": "first",
+                "source": "note", "target": None, "no_replace": False,
+            }).encode()
+            self.assertEqual(json.loads(reply_for(store, packet)), {"generation": 1, "revision": 1})
+            store.delete("delete", "note", 1)
+            store.create("recreate", "note", b"recreated")
+            self.assertEqual(json.loads(reply_for(store, packet)), {"generation": 1, "revision": 1})
+            self.assertEqual(store.graph_snapshot("note"), (1, b"recreated", 3))
 
     def test_graph_write_rejects_recreated_file_and_records_one_event(self):
         """Check name revision, receipt replay and commit delivery across transactions."""

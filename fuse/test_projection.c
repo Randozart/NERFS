@@ -147,5 +147,11 @@ int main(void) {
     assert(parse_manifest("[[\"/bad-native\",\"native\",\"other/report\"]]") == -1);
     assert(parse_manifest("[[\"/native\",\"native\",\"report\"]]") == 0);
     assert(nodes[lookup("/native") - 1].kind == NATIVE);
+    assert(parse_manifest("[[\"/work\",\"native-dir\",\"\"]]") == 0);
+    assert(parse_manifest("[[\"/work/static\",\"bytes\"]]") == -1);
+    assert(parse_manifest("[[\"/second\",\"native-dir\",\"\"]]") == -1);
+    assert(!strcmp(mutable_name("/work/file"), "file"));
+    assert(!mutable_name("/work/sub/file"));
+    assert(!mutable_name("/workshop/file"));
     return 0;
 }

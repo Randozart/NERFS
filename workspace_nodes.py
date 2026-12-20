@@ -25,6 +25,10 @@ class GenerationConflict(ValueError):
     """The node changed since the caller took its snapshot."""
 
 
+class NameOccupied(ValueError):
+    """A namespace request required the destination to be absent."""
+
+
 @dataclass(frozen=True)
 class NodeRequest:
     """One normalized request passed from a Storage method to Briev policy."""
@@ -35,6 +39,16 @@ class NodeRequest:
     length: int = 0
     contents: bytes | None = None
     revision: int | None = None
+
+
+@dataclass(frozen=True)
+class NamespaceRequest:
+    """Names and replacement policy for one graph namespace operation."""
+
+    kind: int
+    source: str
+    target: str | None
+    no_replace: bool
 
 
 def _library_path():
@@ -82,6 +96,7 @@ _decide = _signature(_lib, "nerfs_nodes_decide", [I64] * 7, I64)
 _result_generation = _signature(_lib, "nerfs_nodes_result_generation", [I64, I64], I64)
 _merge_choice = _signature(_lib, "nerfs_nodes_merge_choice", [I64, I64, I64], I64)
 _observes = _signature(_lib, "nerfs_nodes_observes", [I64] * 5, I64)
+_graph_rename = _signature(_lib, "nerfs_nodes_graph_rename", [I64, I64], I64)
 
 MAX_NODE_BYTES = _max_bytes()
 
@@ -206,6 +221,10 @@ CREATE TABLE IF NOT EXISTS node_receipt (
 CREATE TABLE IF NOT EXISTS node_revision (
     name TEXT PRIMARY KEY NOT NULL,
     revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision >= 1)
+);
+CREATE TABLE IF NOT EXISTS node_create_revision (
+    operation TEXT PRIMARY KEY NOT NULL,
+    revision INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS node_view (
     name TEXT PRIMARY KEY NOT NULL,
@@ -422,6 +441,45 @@ def _check_revision(db, name, revision):
         raise GenerationConflict("node revision changed")
 
 
+def _remove_graph_destination(db, target, no_replace):
+    """Admit and remove an occupied destination inside the rename transaction."""
+    destination = _node_row(db, target)
+    if not _graph_rename(destination is not None, no_replace):
+        raise NameOccupied("destination already exists")
+    if destination:
+        _delete_node(db, NodeRequest(target, expected=destination[0]))
+
+
+def _namespace_source(db, kind, source):
+    """Resolve the source or reject an invalid create or missing mutation."""
+    row = _node_row(db, source)
+    if kind == CREATE and row is not None:
+        raise NameOccupied("node already exists")
+    if kind != CREATE and row is None:
+        raise LookupError("node not found")
+    return row
+
+
+def _namespace_change(db, operation, change):
+    """Commit a graph name operation against one locked namespace snapshot."""
+    kind, source, target = change.kind, change.source, change.target
+    row = _namespace_source(db, kind, source)
+    expected = row[0] if row else 0
+    request = NodeRequest(source, target=target, expected=expected,
+                          contents=b"" if kind == CREATE else None)
+    _authorize(kind, request, row, 0)
+    if kind == RENAME and source == target:
+        if change.no_replace:
+            raise NameOccupied("destination already exists")
+        return expected
+    if kind == RENAME:
+        _remove_graph_destination(db, target, change.no_replace)
+    generation = _result(kind, expected)
+    _mutate(db, kind, request, row, generation)
+    _record_commit_event(db, operation, kind, generation, request)
+    return generation
+
+
 def _record_receipt(db, operation, request_key, generation):
     """Persist the Briev-generated key and result in the same transaction."""
     db.execute(
@@ -603,6 +661,34 @@ class Storage:
                    FROM node_visible LEFT JOIN node_revision USING (name) WHERE name = ?""",
                 (name,),
             ).fetchone()
+
+    def graph_namespace(self, operation, change):
+        """Mutate a declared graph directory and record its durable outcome."""
+        validate_operation(operation)
+        validate_name(change.source)
+        if change.target is not None:
+            validate_name(change.target)
+        key = json.dumps(
+            ["graph_namespace", change.kind, change.source, change.target, change.no_replace]
+        ).encode("ascii")
+        with closing(_connect(self.path)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            replay = _replay_if_recorded(db, operation, key)
+            if replay is not None:
+                revision = db.execute(
+                    "SELECT revision FROM node_create_revision WHERE operation = ?", (operation,)
+                ).fetchone()
+                return replay, revision[0] if revision else 0
+            generation = _namespace_change(db, operation, change)
+            _record_receipt(db, operation, key, generation)
+            revision = 0
+            if change.kind == CREATE:
+                revision = db.execute(
+                    "SELECT revision FROM node_revision WHERE name = ?", (change.source,)
+                ).fetchone()[0]
+                db.execute("INSERT INTO node_create_revision VALUES (?, ?)", (operation, revision))
+            return generation, revision
 
     def list_nodes(self):
         """Return (name, generation, byte_length) rows in name order."""
