@@ -9,6 +9,10 @@ mount the graph selected by an interactive journey.
 
 Read the [architecture overview](docs/architecture/README.md), [threat model](docs/architecture/security.md) and [evaluation plan](docs/architecture/evaluation.md).
 
+The [filesystem core specification](docs/architecture/filesystem.md) proposes
+configurable graph navigation, synthetic views and filesystem reactions that
+can run independently of the lab's security stack.
+
 Design proposals include [rituals and the Totem](docs/architecture/rituals.md) and [the Bridge of Death](docs/architecture/bridge.md). These commands are outside the current walkthrough.
 
 The [incident-access proposal](docs/architecture/incident-access.md) covers on-call access without external USB, scoped maintenance and independent recovery.

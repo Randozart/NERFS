@@ -1,5 +1,9 @@
 # NERFS and Absinthe architecture
 
+The proposed [NERFS filesystem core contract](filesystem.md) defines graph
+navigation, synthetic views and reactions to file operations. This overview
+describes the Absinthe lab and its security integrations around the filesystem.
+
 **Status · 20 December 2026** · The Python lab, Briev trace, leased Linux graphs, scoped broker, multi-node synthetic store and signed launcher sessions exist. The systems design below is a proposal for a disposable VM. No component currently protects real host data.
 
 The central question is whether an administrator can reliably tell which resources they control while someone observing the shell cannot tell from the ritual alone. Two requirements pull in opposite directions. A convincing mirror hides mistakes. A good administration tool helps people notice them before they act. The proposed design gives the operator a separate way to verify the target.
