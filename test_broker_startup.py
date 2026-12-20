@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Verify that the broker publishes sockets only after initialization."""
 
+import selectors
+import signal
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +13,16 @@ import workspace_broker
 
 class BrokerStartupTests(unittest.TestCase):
     """Keep clients from observing listeners for an unusable broker."""
+
+    def test_repeated_interrupts_wake_the_selector(self):
+        """A shutdown event is queued even before the next select call."""
+        previous = signal.getsignal(signal.SIGINT)
+        with selectors.DefaultSelector() as selector, workspace_broker.watch_interrupts(selector):
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+            self.assertTrue(selector.select(timeout=1))
+            self.assertFalse(workspace_broker.process_ready(selector, None))
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
     def test_initialization_failure_precedes_listener_creation(self):
         """A failure constructing the broker leaves neither socket visible."""

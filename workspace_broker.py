@@ -14,7 +14,7 @@ import sqlite3
 import stat
 import struct
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1010,14 +1010,43 @@ def private_database(directory, owner):
     return private / "record.sqlite"
 
 
+_STOP_EVENT = object()
+
+
+def wake_on_interrupt(_signum, _frame):
+    """Leave shutdown to the selector after Python writes the wakeup byte."""
+
+
+@contextmanager
+def watch_interrupts(selector):
+    """Wake a blocked selector for SIGINT and restore the caller's signal state."""
+    with ExitStack() as stack:
+        reader, writer = socket.socketpair()
+        stack.enter_context(reader)
+        stack.enter_context(writer)
+        reader.setblocking(False)
+        writer.setblocking(False)
+        selector.register(reader, selectors.EVENT_READ, _STOP_EVENT)
+        stack.callback(selector.unregister, reader)
+        wakeup = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+        stack.callback(signal.set_wakeup_fd, wakeup)
+        handler = signal.signal(signal.SIGINT, wake_on_interrupt)
+        stack.callback(signal.signal, signal.SIGINT, handler)
+        yield
+
+
 def process_ready(selector, broker):
     """Dispatch a batch of ready descriptors."""
-    for key, _ in selector.select():
+    ready = selector.select()
+    if any(key.data is _STOP_EVENT for key, _ in ready):
+        return False
+    for key, _ in ready:
         role, uid = key.data
         if uid is None:
             serve_peer(selector, broker, key.fileobj, role)
         else:
             accept_peer(selector, broker, key.fileobj, role, uid)
+    return True
 
 
 def serve(directory, client_uid, scope_config=None, audit_path=None, **options):
@@ -1035,10 +1064,11 @@ def serve(directory, client_uid, scope_config=None, audit_path=None, **options):
     owner = os.geteuid()
     with ExitStack() as stack:
         selector = stack.enter_context(selectors.DefaultSelector())
+        stack.enter_context(watch_interrupts(selector))
         listener(stack, selector, directory, "operator", owner)
         listener(stack, selector, directory, "client", client_uid)
-        while True:
-            process_ready(selector, broker)
+        while process_ready(selector, broker):
+            pass
 
 
 def operator_console(directory):
