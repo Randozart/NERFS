@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 import workspace_nodes as storage
-from workspace_nodes_console import export_view
+from workspace_nodes_console import export_history, export_view
 
 
 class NodeStorageTests(unittest.TestCase):
@@ -27,6 +27,26 @@ class NodeStorageTests(unittest.TestCase):
         self.store.replace("second", "café", 1, b"new")
         self.assertEqual(json.loads(previous), [["/café", "hex", "00ff"]])
         self.assertEqual(json.loads(export_view(self.store)), [["/café", "hex", "6e6577"]])
+
+    def test_retained_view_survives_replace_and_reopen(self):
+        """Named snapshots stay immutable and visible after reopening."""
+        self.store.create("first", "report", b"before")
+        self.store.save_view("morning", export_view(self.store))
+        self.store.replace("second", "report", 1, b"after")
+        reopened = storage.Storage(self.path)
+        self.assertEqual(reopened.saved_views(), ["morning"])
+        self.assertEqual(json.loads(reopened.saved_view("morning")),
+                         [["/report", "hex", "6265666f7265"]])
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            reopened.save_view("morning", export_view(reopened))
+        with self.assertRaisesRegex(ValueError, "not found"):
+            reopened.saved_view("missing")
+        reopened.save_view("afternoon", export_view(reopened))
+        self.assertEqual(json.loads(export_history(reopened)), [
+            ["/history"], ["/history/afternoon"],
+            ["/history/afternoon/report", "hex", "6166746572"], ["/history/morning"],
+            ["/history/morning/report", "hex", "6265666f7265"],
+        ])
 
     def test_create_list_snapshot_and_reopen(self):
         """Create two nodes, list them and preserve state across reopen."""

@@ -258,3 +258,10 @@ mount the result. The exporter reads names and bytes in a single SQLite
 snapshot and rejects data that exceeds the manifest or Linux name limits.
 The `["/file", "hex", "00ff"]` entry form preserves binary data. The
 published view stays stable as later transactions update the database.
+Use `nerfs-nodes DATABASE save-view NAME` to retain that snapshot,
+`list-views` to list names, and `export-view --snapshot NAME` to export
+the retained version. Snapshot names are immutable. Saving captures a
+coherent read of the store and commits that captured manifest under the
+requested name even if a concurrent writer has since advanced a node.
+Use `nerfs-nodes DATABASE export-history > history.json` to browse the
+retained versions together under `/history/NAME` in a mounted view.

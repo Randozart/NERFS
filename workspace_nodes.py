@@ -192,6 +192,10 @@ def initialize(path):
                 request_key TEXT NOT NULL,
                 result_generation INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS node_view (
+                name TEXT PRIMARY KEY NOT NULL,
+                manifest BLOB NOT NULL
+            );
             COMMIT;
             """
         )
@@ -456,6 +460,39 @@ class Storage:
         with closing(_connect(self.path)) as db:
             return db.execute(
                 "SELECT name, contents FROM node ORDER BY name LIMIT ?", (limit,)
+            ).fetchall()
+
+    def save_view(self, name, manifest):
+        """Publish one immutable snapshot without overwriting an older name."""
+        validate_name(name)
+        with closing(_connect(self.path)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            cursor = db.execute(
+                "INSERT INTO node_view VALUES (?, ?) ON CONFLICT(name) DO NOTHING",
+                (name, manifest),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("snapshot already exists")
+
+    def saved_view(self, name):
+        """Return the manifest frozen under a snapshot name."""
+        validate_name(name)
+        with closing(_connect(self.path)) as db:
+            row = db.execute("SELECT manifest FROM node_view WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            raise ValueError("snapshot not found")
+        return bytes(row[0])
+
+    def saved_views(self):
+        """List retained snapshot names in deterministic order."""
+        with closing(_connect(self.path)) as db:
+            return [row[0] for row in db.execute("SELECT name FROM node_view ORDER BY name")]
+
+    def view_history(self, limit):
+        """Read a bounded batch of immutable snapshots in one SQLite statement."""
+        with closing(_connect(self.path)) as db:
+            return db.execute(
+                "SELECT name, manifest FROM node_view ORDER BY name LIMIT ?", (limit,)
             ).fetchall()
 
     def receipt(self, operation):

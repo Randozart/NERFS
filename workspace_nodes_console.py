@@ -51,20 +51,38 @@ def print_snapshot(store, name):
     sys.stdout.buffer.write(snapshot[1])
 
 
-def export_view(store):
-    """Serialize a coherent node snapshot as a bounded projection manifest."""
-    rows = store.projection_rows(256)
-    if len(rows) >= 256:
+def encode_projection(entries):
+    """Serialize a projection only when it fits the mount's input bounds."""
+    if len(entries) >= 256:
         raise ValueError("projection supports at most 255 entries")
-    if any(len(name.encode("utf-8")) > 255 for name, _ in rows):
-        raise ValueError("projection names must fit one Linux path component")
     manifest = json.dumps(
-        [[f"/{name}", "hex", contents.hex()] for name, contents in rows],
-        ensure_ascii=False, separators=(",", ":"),
+        entries, ensure_ascii=False, separators=(",", ":"),
     ).encode("utf-8") + b"\n"
     if len(manifest) > 1024 * 1024:
         raise ValueError("projection manifest exceeds 1 MiB")
     return manifest
+
+
+def export_view(store):
+    """Serialize a coherent node snapshot as a bounded projection manifest."""
+    rows = store.projection_rows(256)
+    if any(len(name.encode("utf-8")) > 255 for name, _ in rows):
+        raise ValueError("projection names must fit one Linux path component")
+    return encode_projection([[f"/{name}", "hex", contents.hex()] for name, contents in rows])
+
+
+def export_history(store):
+    """Project retained snapshots as individually browsable directories."""
+    entries = [["/history"]]
+    for name, manifest in store.view_history(256):
+        if len(name.encode("utf-8")) > 255:
+            raise ValueError("snapshot names must fit one Linux path component")
+        root = f"/history/{name}"
+        entries.append([root])
+        entries.extend([root + path, *fields] for path, *fields in json.loads(manifest))
+        if len(entries) >= 256:
+            raise ValueError("projection supports at most 255 entries")
+    return encode_projection(entries)
 
 
 def run_query(store, args):
@@ -75,7 +93,15 @@ def run_query(store, args):
         for name, generation, length in store.list_nodes():
             print(f"{name}\t{generation}\t{length}")
     elif args.command == "export-view":
-        sys.stdout.buffer.write(export_view(store))
+        manifest = export_view(store) if args.snapshot is None else store.saved_view(args.snapshot)
+        sys.stdout.buffer.write(manifest)
+    elif args.command == "export-history":
+        sys.stdout.buffer.write(export_history(store))
+    elif args.command == "save-view":
+        store.save_view(args.name, export_view(store))
+    elif args.command == "list-views":
+        for name in store.saved_views():
+            print(name)
     else:
         generation = store.receipt(args.operation)
         print(
@@ -118,7 +144,10 @@ def arguments():
     cat = commands.add_parser("cat")
     cat.add_argument("name")
     commands.add_parser("list")
-    commands.add_parser("export-view")
+    commands.add_parser("export-view").add_argument("--snapshot")
+    commands.add_parser("save-view").add_argument("name")
+    commands.add_parser("list-views")
+    commands.add_parser("export-history")
     receipt = commands.add_parser("receipt")
     receipt.add_argument("operation")
     return parser.parse_args()
@@ -131,7 +160,9 @@ def main():
         store = Storage(args.database.resolve())
         if args.command == "init":
             print("Initialized synthetic node store.")
-        elif args.command in {"cat", "list", "receipt", "export-view"}:
+        elif args.command in {
+            "cat", "list", "receipt", "export-view", "save-view", "list-views", "export-history"
+        }:
             run_query(store, args)
         else:
             report_generation(run_mutation(store, args))
