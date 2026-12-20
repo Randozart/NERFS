@@ -334,17 +334,23 @@ The native file size limit is 4096 bytes. Append mode and synchronous-open
 flags are unsupported. Use a file opened for writing and call `fsync`
 explicitly. A dirty close reports an error and discards uncommitted bytes.
 
-Add `["/work", "native-dir", ""]` to expose one mutable directory in the
-graph. Its immediate children are the flat native store's files. Existing
-files can be created, replaced by rename, or unlinked within that directory.
+Add `["/work", "native-dir", ""]` to expose a mutable tree in the
+graph. Existing flat native files appear at its root. Create nested
+directories with `mkdir` and remove empty directories with `rmdir`.
+Regular files can move between directories in the same tree and replace
+an existing file.
 Editors can create a temporary file, sync it, then rename it over the
 destination. The rename commits as one transaction and can emit one rename
 event. A handle opened before replacement keeps its original bytes and
-receives `ESTALE` if it attempts to commit. Use Vim with `fsync` enabled
+receives `ESTALE` if it attempts to commit. A handle to the moved source
+can continue to write at its new location as long as its content version
+still matches. Use Vim with `fsync` enabled
 and `backupcopy=no` for the tested backup-and-save workflow.
 
 Directory listings are pinned for each open directory stream. The
 standalone mount still requires `fsync` for file bytes. The namespace
-operations are durable when they return. The mutable directory supports
-regular files and same-directory rename. Synthetic entries and portals
-retain their manifest-defined names.
+operations are durable when they return. Commit rules can match relative
+tree paths such as `project/note`. Kinds `7` and `8` select directory
+creation and removal. Forking retains the tree. Directory moves and
+merge, restore, or manifest export of nested trees are outside this
+increment. Synthetic entries and portals retain their manifest-defined names.

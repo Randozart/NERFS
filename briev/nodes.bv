@@ -266,3 +266,12 @@ export defn nerfs_nodes_graph_rename(exists: Int, no_replace: Int)
     when exists == 0 || no_replace == 0 { term 1; };
     term 0;
 };
+
+// A moved object stays writable through a handle only at its pinned version.
+export defn nerfs_nodes_graph_version(current: Int, pinned: Int)
+    [true]
+    [(term == 0 || term == 1) &&
+     ((term == 1) == (pinned >= 0 && current == pinned))] -> Int {
+    when pinned >= 0 && current == pinned { term 1; };
+    term 0;
+};

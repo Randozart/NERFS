@@ -7,11 +7,38 @@ import unittest
 from pathlib import Path
 
 from workspace_native_mount import reply_for
-from workspace_nodes import CREATE, RENAME, Storage, Views
+from workspace_nodes import (
+    CREATE,
+    MKDIR,
+    RENAME,
+    GenerationConflict,
+    GraphObjects,
+    NamespaceRequest,
+    Storage,
+    Views,
+)
 
 
 class NativeMountTests(unittest.TestCase):
     """Check durable native replies and strict separation from proposal commands."""
+
+    def test_graph_identity_survives_move_and_rejects_replaced_target(self):
+        """A moved handle resolves the new path and an overwritten ID becomes stale."""
+        with tempfile.TemporaryDirectory() as directory:
+            store = Storage(Path(directory) / "native.sqlite")
+            handles = GraphObjects(store.path)
+            store.graph_namespace("mkdir", NamespaceRequest(MKDIR, "project", None, False))
+            store.graph_namespace("create", NamespaceRequest(CREATE, "project/note", None, False))
+            store.create("source", "note", b"initial")
+            source, version, *_ = handles.graph_open("note")
+            target, target_version, *_ = handles.graph_open("project/note")
+            store.graph_namespace("move", NamespaceRequest(RENAME, "note", "project/note", False))
+            self.assertEqual(handles.graph_open("project/note")[:2], (source, version))
+            with self.assertRaises(GenerationConflict):
+                handles.graph_commit("stale", target, target_version, b"stale")
+            self.assertEqual(handles.graph_commit("update", source, version, b"new"), 3)
+            self.assertEqual(handles.graph_open("project/note"), (source, version + 1, 3, b"new"))
+            self.assertIsNone(store.snapshot("note"))
 
     def test_graph_rename_replaces_atomically_and_replays_once(self):
         """Check no-replace, destination identity, and durable rename delivery."""

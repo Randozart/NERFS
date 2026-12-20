@@ -3,6 +3,7 @@
 """Mount a caller-owned native node database through the standalone FUSE adapter."""
 
 import argparse
+import errno
 import json
 import os
 import signal
@@ -48,6 +49,8 @@ def dispatch(store, request):
         return graph_replace(store, request)
     if command == "graph_namespace":
         return graph_namespace(store, request)
+    if command in {"tree_list", "tree_stat", "tree_open", "tree_commit"}:
+        return tree_request(store, request, command)
     raise ValueError("invalid native node command")
 
 
@@ -68,7 +71,8 @@ def graph_namespace(store, request):
     if set(request) != {"command", "kind", "operation", "source", "target", "no_replace"}:
         raise ValueError("invalid graph namespace fields")
     kind, target, no_replace = request["kind"], request["target"], request["no_replace"]
-    if type(kind) is not int or kind not in {nodes.CREATE, nodes.RENAME, nodes.DELETE}:
+    if type(kind) is not int or kind not in {nodes.CREATE, nodes.RENAME, nodes.DELETE,
+                                           nodes.MKDIR, nodes.RMDIR}:
         raise ValueError("invalid graph namespace kind")
     validate_namespace_target(kind, target, no_replace)
     change = nodes.NamespaceRequest(kind, request["source"], target, no_replace)
@@ -85,6 +89,45 @@ def graph_snapshot(store, request):
         raise LookupError("node not found")
     generation, contents, revision = row
     return {"generation": generation, "contents": contents.hex(), "revision": revision}
+
+
+def tree_request(store, request, command):
+    """Dispatch the graph tree's stat, list, open and commit requests."""
+    if command == "tree_commit":
+        return tree_commit(store, request)
+    if set(request) != {"command", "name"} and not (
+        command == "tree_open" and set(request) == {"command", "name", "revision"}
+    ):
+        raise ValueError("invalid graph tree fields")
+    path = request["name"]
+    if command == "tree_stat":
+        directory, length = nodes.graph_stat(store, path)
+        return {"directory": directory, "length": length}
+    if command == "tree_open":
+        identity, version, generation, contents = nodes.GraphObjects(store.path).graph_open(path, request.get("revision"))
+        return {"identity": identity, "revision": version, "generation": generation,
+                "contents": contents.hex()}
+    return {"nodes": [
+        {"name": name, "generation": generation, "length": length}
+        for name, generation, length in nodes.graph_listing(store, path)
+    ]}
+
+
+def tree_commit(store, request):
+    """Commit through a stable object ID and its pinned content version."""
+    if set(request) != {"command", "identity", "revision", "operation", "contents"}:
+        raise ValueError("invalid graph commit fields")
+    identity, version = request["identity"], request["revision"]
+    nodes._require_int(identity, "identity")
+    nodes._require_int(version, "revision")
+    if not 0 < identity < 1 << 63 or not 0 <= version < (1 << 63) - 1:
+        raise ValueError("invalid graph identity or version")
+    if len(request["contents"]) > 2 * nodes.MAX_NODE_BYTES:
+        raise ValueError("invalid contents length")
+    generation = nodes.GraphObjects(store.path).graph_commit(
+        request["operation"], identity, version, bytes.fromhex(request["contents"])
+    )
+    return {"generation": generation, "revision": version + 1}
 
 
 def graph_replace(store, request):
@@ -115,8 +158,11 @@ def reply_for(store, packet):
         reply = {"error": "conflict"}
     except LookupError:
         reply = {"error": "not_found"}
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, KeyError):
         reply = {"error": "invalid"}
+    except OSError as error:
+        reply = {"error": {errno.ENOTDIR: "not_directory", errno.EISDIR: "is_directory",
+                           errno.ENOTEMPTY: "not_empty"}.get(error.errno, "storage outcome unavailable")}
     except sqlite3.Error:
         reply = {"error": "storage outcome unavailable"}
     encoded = json.dumps(reply, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

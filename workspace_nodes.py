@@ -2,6 +2,7 @@
 """SQLite adapter for Briev-owned multi-node synthetic storage policy."""
 
 import ctypes
+import errno
 import json
 import os
 import sqlite3
@@ -19,6 +20,8 @@ APPEND = 3
 TRUNCATE = 4
 RENAME = 5
 DELETE = 6
+MKDIR = 7
+RMDIR = 8
 
 
 class GenerationConflict(ValueError):
@@ -97,6 +100,7 @@ _result_generation = _signature(_lib, "nerfs_nodes_result_generation", [I64, I64
 _merge_choice = _signature(_lib, "nerfs_nodes_merge_choice", [I64, I64, I64], I64)
 _observes = _signature(_lib, "nerfs_nodes_observes", [I64] * 5, I64)
 _graph_rename = _signature(_lib, "nerfs_nodes_graph_rename", [I64, I64], I64)
+_graph_version = _signature(_lib, "nerfs_nodes_graph_version", [I64, I64], I64)
 
 MAX_NODE_BYTES = _max_bytes()
 
@@ -226,6 +230,14 @@ CREATE TABLE IF NOT EXISTS node_create_revision (
     operation TEXT PRIMARY KEY NOT NULL,
     revision INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS graph_directory (
+    path TEXT PRIMARY KEY NOT NULL
+);
+CREATE TABLE IF NOT EXISTS graph_identity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE,
+    version INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS node_view (
     name TEXT PRIMARY KEY NOT NULL,
     manifest BLOB NOT NULL
@@ -235,6 +247,11 @@ CREATE TABLE IF NOT EXISTS node_commit_observer (
 );
 CREATE TABLE IF NOT EXISTS node_commit_rule (
     kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 6),
+    name TEXT NOT NULL,
+    PRIMARY KEY (kind, name)
+);
+CREATE TABLE IF NOT EXISTS graph_commit_rule (
+    kind INTEGER NOT NULL,
     name TEXT NOT NULL,
     PRIMARY KEY (kind, name)
 );
@@ -425,6 +442,15 @@ def _mutate(db, kind, request, source_row, generation):
     if action is None:
         raise ValueError("invalid node transition")
     action(db, request, source_row, generation)
+    if kind == DELETE:
+        db.execute("DELETE FROM graph_identity WHERE path = ?", (request.source,))
+    elif kind == RENAME:
+        db.execute("DELETE FROM graph_identity WHERE path = ?", (request.target,))
+        db.execute("UPDATE graph_identity SET path = ? WHERE path = ?",
+                   (request.target, request.source))
+    elif kind != CREATE:
+        db.execute("UPDATE graph_identity SET version = version + 1 WHERE path = ?",
+                   (request.source,))
     for name in (request.source, request.target) if kind == RENAME else (request.source,):
         db.execute(
             """INSERT INTO node_revision VALUES (?, 1)
@@ -463,6 +489,11 @@ def _namespace_source(db, kind, source):
 def _namespace_change(db, operation, change):
     """Commit a graph name operation against one locked namespace snapshot."""
     kind, source, target = change.kind, change.source, change.target
+    if kind in {MKDIR, RMDIR}:
+        return _change_directory(db, operation, change)
+    _require_graph_parent(db, source)
+    if target is not None:
+        _require_graph_parent(db, target)
     row = _namespace_source(db, kind, source)
     expected = row[0] if row else 0
     request = NodeRequest(source, target=target, expected=expected,
@@ -478,6 +509,115 @@ def _namespace_change(db, operation, change):
     _mutate(db, kind, request, row, generation)
     _record_commit_event(db, operation, kind, generation, request)
     return generation
+
+
+def validate_graph_path(path):
+    """Validate each relative path component through the Briev name policy."""
+    if not isinstance(path, str):
+        raise TypeError("graph path must be a string")
+    if len(path.encode("utf-8")) >= 4096:
+        raise ValueError("graph path is too long")
+    for component in path.split("/"):
+        validate_name(component)
+        if len(component.encode("utf-8")) > 255:
+            raise ValueError("graph component is too long")
+    return path
+
+
+def _is_graph_dir(db, path):
+    """Recognize the native root and persisted nested directories."""
+    return path == "" or db.execute(
+        "SELECT 1 FROM graph_directory WHERE path = ?", (path,)
+    ).fetchone() is not None
+
+
+def _require_graph_parent(db, path):
+    """Require a live directory parent and a regular-file name."""
+    if not _is_graph_dir(db, path.rpartition("/")[0]):
+        raise LookupError("parent directory not found")
+    if _is_graph_dir(db, path):
+        raise IsADirectoryError(errno.EISDIR, "is a directory", path)
+
+
+def _change_directory(db, operation, change):
+    """Create or remove an empty directory inside the namespace transaction."""
+    path = change.source
+    if change.kind == MKDIR:
+        if _is_graph_dir(db, path) or _node_row(db, path):
+            raise NameOccupied("directory name already exists")
+        _require_graph_parent(db, path)
+        db.execute("INSERT INTO graph_directory VALUES (?)", (path,))
+    else:
+        _remove_directory(db, path)
+    _record_commit_event(db, operation, change.kind, 0, NodeRequest(path))
+    return 0
+
+
+def _remove_directory(db, path):
+    """Remove an empty directory without orphaning descendants."""
+    if not _is_graph_dir(db, path):
+        raise NotADirectoryError(errno.ENOTDIR, "not a directory", path)
+    prefix = path + "/"
+    child = db.execute(
+        """SELECT 1 FROM graph_directory WHERE substr(path, 1, ?) = ?
+           UNION ALL SELECT 1 FROM node_visible WHERE substr(name, 1, ?) = ? LIMIT 1""",
+        (len(prefix), prefix, len(prefix), prefix),
+    ).fetchone()
+    if child:
+        raise OSError(errno.ENOTEMPTY, "directory is not empty")
+    db.execute("DELETE FROM graph_directory WHERE path = ?", (path,))
+
+
+def _identity_row(db, identity, version):
+    """Resolve the live name only when the object's content version matches."""
+    row = db.execute(
+        """SELECT path, generation, contents, version FROM graph_identity
+           JOIN node_visible ON path = name WHERE id = ?""",
+        (identity,),
+    ).fetchone()
+    if row is None or not _graph_version(row[3], version):
+        raise GenerationConflict("graph object changed or was removed")
+    return row[:3]
+
+
+def graph_listing(store, path):
+    """Capture direct child directories and files in one SQLite snapshot."""
+    if path:
+        validate_graph_path(path)
+    prefix = path + "/" if path else ""
+    with closing(_connect(store.path)) as db:
+        db.execute("BEGIN")
+        if not _is_graph_dir(db, path):
+            raise NotADirectoryError(errno.ENOTDIR, "not a directory", path)
+        return db.execute(
+            """WITH entries(path, generation, length) AS (
+                   SELECT path, 0, 0 FROM graph_directory
+                   UNION ALL SELECT name, generation, length(contents) FROM node_visible
+               )
+               SELECT substr(path, ? + 1), generation, length FROM entries
+               WHERE substr(path, 1, ?) = ? AND length(path) > ?
+                 AND instr(substr(path, ? + 1), '/') = 0 ORDER BY path LIMIT 1025""",
+            (len(prefix), len(prefix), prefix, len(prefix), len(prefix)),
+        ).fetchall()
+
+
+def graph_stat(store, path):
+    """Return one dynamic directory or file's type and size."""
+    validate_graph_path(path)
+    with closing(_connect(store.path)) as db:
+        db.execute("BEGIN")
+        if _is_graph_dir(db, path):
+            return True, 0
+        row = _node_row(db, path)
+        if row is None:
+            raise LookupError("file not found")
+        return False, len(row[1])
+
+
+def _require_flat_graph(db):
+    """Reject flat snapshot operations when they would lose directory data."""
+    if db.execute("SELECT 1 FROM graph_directory LIMIT 1").fetchone():
+        raise ValueError("this operation requires a flat native store")
 
 
 def _record_receipt(db, operation, request_key, generation):
@@ -500,11 +640,11 @@ def _commit_selector(rule):
     if not isinstance(rule, list) or len(rule) != 2:
         raise ValueError("expected [kind, name] commit rule")
     kind, name = rule
-    if not isinstance(kind, int) or isinstance(kind, bool) or not 0 <= kind <= DELETE:
+    if not isinstance(kind, int) or isinstance(kind, bool) or not 0 <= kind <= RMDIR:
         raise ValueError("invalid commit rule kind")
     if name is None:
         return kind, ""
-    return kind, validate_name(name)
+    return kind, validate_graph_path(name)
 
 
 def _record_commit_event(db, operation, kind, generation, request):
@@ -512,7 +652,9 @@ def _record_commit_event(db, operation, kind, generation, request):
     enabled = db.execute("SELECT 1 FROM node_commit_observer WHERE enabled = 1").fetchone()
     if not enabled and not any(
         _observes(kind, selected, name == "", name == request.source, name == request.target)
-        for selected, name in db.execute("SELECT kind, name FROM node_commit_rule")
+        for selected, name in db.execute(
+            "SELECT kind, name FROM node_commit_rule UNION ALL SELECT kind, name FROM graph_commit_rule"
+        )
     ):
         return
     db.execute(
@@ -591,10 +733,12 @@ class Storage:
             if replayed is not None:
                 _require_admission(admit)
                 return replayed
+            _require_graph_parent(db, request.source)
             source_row = _node_row(db, request.source)
             _check_revision(db, request.source, request.revision)
             target_exists = 0
             if kind == RENAME:
+                _require_graph_parent(db, request.target)
                 target_exists = 1 if _node_row(db, request.target) is not None else 0
             _authorize(kind, request, source_row, target_exists)
             generation = _result(kind, request.expected)
@@ -665,9 +809,9 @@ class Storage:
     def graph_namespace(self, operation, change):
         """Mutate a declared graph directory and record its durable outcome."""
         validate_operation(operation)
-        validate_name(change.source)
+        validate_graph_path(change.source)
         if change.target is not None:
-            validate_name(change.target)
+            validate_graph_path(change.target)
         key = json.dumps(
             ["graph_namespace", change.kind, change.source, change.target, change.no_replace]
         ).encode("ascii")
@@ -696,7 +840,8 @@ class Storage:
             return [
                 (row[0], row[1], row[2])
                 for row in db.execute(
-                    "SELECT name, generation, length(contents) FROM node_visible ORDER BY name"
+                    """SELECT name, generation, length(contents) FROM node_visible
+                       WHERE instr(name, '/') = 0 ORDER BY name"""
                 )
             ]
 
@@ -711,6 +856,51 @@ class Storage:
         return None if row is None else row[0]
 
 
+class GraphObjects:
+    """Pin graph file handles and commit through persistent object identity."""
+
+    def __init__(self, path):
+        """Bind to the same initialized native database as the mount."""
+        self.path = path
+
+    def graph_open(self, path, revision=None):
+        """Allocate or reuse a stable object ID for an existing graph file."""
+        validate_graph_path(path)
+        with closing(_connect(self.path)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            _require_graph_parent(db, path)
+            _check_revision(db, path, revision)
+            row = _node_row(db, path)
+            if row is None:
+                raise LookupError("file not found")
+            db.execute("INSERT OR IGNORE INTO graph_identity(path) VALUES (?)", (path,))
+            identity, version = db.execute(
+                "SELECT id, version FROM graph_identity WHERE path = ?", (path,)
+            ).fetchone()
+            return identity, version, *row
+
+    def graph_commit(self, operation, identity, version, contents):
+        """Commit by stable identity, even after its path has changed."""
+        validate_operation(operation)
+        contents = _require_bytes(contents)
+        key = json.dumps(["graph_commit", identity, version, contents.hex()]).encode("ascii")
+        with closing(_connect(self.path)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            replay = _replay_if_recorded(db, operation, key)
+            if replay is not None:
+                return replay
+            row = _identity_row(db, identity, version)
+            path, generation, previous = row
+            change = NodeRequest(path, expected=generation, contents=contents)
+            _authorize(REPLACE, change, (generation, previous), 0)
+            result = _result(REPLACE, generation)
+            _mutate(db, REPLACE, change, (generation, previous), result)
+            _record_receipt(db, operation, key, result)
+            _record_commit_event(db, operation, REPLACE, result, change)
+            return result
+
 class Views:
     """Manage named native views, branches and commit-event delivery."""
 
@@ -721,6 +911,8 @@ class Views:
     def projection_rows(self, limit):
         """Return at most limit nodes and their bytes in one SQLite snapshot."""
         with closing(_connect(self.path)) as db:
+            db.execute("BEGIN")
+            _require_flat_graph(db)
             return db.execute(
                 "SELECT name, contents FROM node_visible ORDER BY name LIMIT ?", (limit,)
             ).fetchall()
@@ -758,6 +950,7 @@ class Views:
         with closing(_connect(self.path)) as db, db:
             db.execute("INSERT OR IGNORE INTO node_commit_observer VALUES (1)")
             db.execute("DELETE FROM node_commit_rule")
+            db.execute("DELETE FROM graph_commit_rule")
 
     def set_commit_rules(self, rules):
         """Replace observer selectors atomically without changing pending events."""
@@ -767,7 +960,8 @@ class Views:
         with closing(_connect(self.path)) as db, db:
             db.execute("DELETE FROM node_commit_observer")
             db.execute("DELETE FROM node_commit_rule")
-            db.executemany("INSERT INTO node_commit_rule VALUES (?, ?)", selectors)
+            db.execute("DELETE FROM graph_commit_rule")
+            db.executemany("INSERT INTO graph_commit_rule VALUES (?, ?)", selectors)
 
     def commit_events(self):
         """Read a batch of pending effects in transaction order."""
@@ -797,14 +991,19 @@ class Views:
                 """SELECT 1 FROM node UNION ALL SELECT 1 FROM node_branch
                    UNION ALL SELECT 1 FROM node_receipt UNION ALL SELECT 1 FROM node_view
                    UNION ALL SELECT 1 FROM node_commit_observer
-                   UNION ALL SELECT 1 FROM node_commit_rule LIMIT 1"""
+                   UNION ALL SELECT 1 FROM node_commit_rule
+                   UNION ALL SELECT 1 FROM graph_commit_rule
+                   UNION ALL SELECT 1 FROM graph_directory LIMIT 1"""
             ).fetchone()
             if used:
                 raise ValueError("branch destination must be an unused store")
+            source.execute("BEGIN")
             rows = source.execute("SELECT name, contents FROM node_visible")
             db.execute("INSERT INTO node_branch VALUES (?)", (str(Path(self.path).resolve()),))
             db.execute("INSERT INTO node_sparse_branch VALUES (1)")
             db.executemany("INSERT INTO node_branch_base VALUES (?, ?)", rows)
+            db.executemany("INSERT INTO graph_directory VALUES (?)",
+                           source.execute("SELECT path FROM graph_directory"))
 
     def merge(self, branch_path):
         """Merge disjoint branch changes atomically and reject conflicting names."""
@@ -812,6 +1011,7 @@ class Views:
             raise ValueError("branch database not found")
         with closing(_connect(branch_path)) as branch, closing(_connect(self.path)) as db, db:
             branch.execute("BEGIN")
+            _require_flat_graph(branch)
             source = branch.execute("SELECT source FROM node_branch").fetchone()
             if source != (str(Path(self.path).resolve()),):
                 raise ValueError("branch belongs to a different source")
@@ -825,6 +1025,7 @@ class Views:
             edited = dict(branch.execute(query))
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
+            _require_flat_graph(db)
             operation = uuid.uuid4().hex
             return sum(
                 _merge_node(db, name, base.get(name), edited.get(name), f"{operation}:{index}")
@@ -845,6 +1046,7 @@ class Views:
         with closing(_connect(self.path)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
+            _require_flat_graph(db)
             current = dict(db.execute("SELECT name, contents FROM node_visible ORDER BY name LIMIT 256"))
             _insert_view(db, retain_as, encode_native_view(current.items()))
             operation = uuid.uuid4().hex

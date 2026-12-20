@@ -123,14 +123,27 @@ if [ -f /etc/nerfs-workspace-smoke ]; then
         python3 -u -B /usr/bin/smoke_graph_write.py
         if [ -x /usr/bin/vim ]; then
             echo "Checking Vim backup and save"
-            printf 'original\n' | dd of=/mnt-graph/work/vim-note conv=fsync
+            printf 'original\n' | dd of=/mnt-graph/work/project/vim-note conv=fsync
             TERM=dumb vim -Nu NONE -i NONE -n -es -V1 \
                 -c 'set backup writebackup backupcopy=no fsync backupskip=' \
-                -c 'call setline(1, "saved by vim")' -c 'wq' /mnt-graph/work/vim-note </dev/null
-            test "$(cat /mnt-graph/work/vim-note)" = 'saved by vim'
-            test "$(cat /mnt-graph/work/vim-note~)" = original
+                -c 'call setline(1, "saved by vim")' -c 'wq' /mnt-graph/work/project/vim-note </dev/null
+            test "$(cat /mnt-graph/work/project/vim-note)" = 'saved by vim'
+            test "$(cat /mnt-graph/work/project/vim-note~)" = original
             echo
         fi
+        fusermount3 -u /mnt-graph
+        wait "$graph"
+        echo "Checking native tree after remount"
+        nerfs-native-mount /branch.sqlite /mnt-graph --manifest /graph.json &
+        graph=$!
+        deadline=$(( $(cut -d. -f1 /proc/uptime) + 60 ))
+        until grep -q ' /mnt-graph fuse' /proc/mounts; do
+            kill -0 "$graph"
+            test "$(cut -d. -f1 /proc/uptime)" -lt "$deadline"
+            sleep 1
+        done
+        test "$(cat /mnt-graph/work/project/note)" = 'moved!'
+        test ! -e /mnt-graph/work/incoming
         fusermount3 -u /mnt-graph
         wait "$graph"
     fi

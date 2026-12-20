@@ -151,7 +151,7 @@ int main(void) {
     assert(parse_manifest("[[\"/work/static\",\"bytes\"]]") == -1);
     assert(parse_manifest("[[\"/second\",\"native-dir\",\"\"]]") == -1);
     assert(!strcmp(mutable_name("/work/file"), "file"));
-    assert(!mutable_name("/work/sub/file"));
+    assert(!strcmp(mutable_name("/work/sub/file"), "sub/file"));
     assert(!mutable_name("/workshop/file"));
     return 0;
 }

@@ -237,15 +237,14 @@ static void metadata(size_t inode, struct stat *st) {
             if (nodes[i].parent == inode && is_directory(nodes[i].kind)) ++st->st_nlink;
 }
 
-// Only direct children of the declared native directory have mutable names.
+// Only paths below the declared native directory have mutable names.
 static const char *mutable_name(const char *path) {
     if (!native_directory || !path) return NULL;
     const char *directory = nodes[native_directory - 1].path;
     size_t length = strlen(directory);
     if (strncmp(path, directory, length) || path[length] != '/') return NULL;
     const char *name = path + length + 1;
-    if (!*name || strlen(name) > 255 || strchr(name, '/') ||
-        !strcmp(name, ".") || !strcmp(name, "..")) return NULL;
+    if (!*name || strlen(name) >= 4096) return NULL;
     return name;
 }
 
@@ -254,6 +253,13 @@ static void native_metadata(struct stat *st, size_t length) {
     *st = (struct stat){.st_mode = S_IFREG | 0600, .st_nlink = 1,
         .st_uid = getuid(), .st_gid = getgid(), .st_size = length,
         .st_blksize = 4096, .st_blocks = (length + 511) / 512};
+}
+
+// Supply ordinary directory metadata for a dynamic directory.
+static void native_directory_metadata(struct stat *st) {
+    native_metadata(st, 0);
+    st->st_mode = S_IFDIR | 0700;
+    st->st_nlink = 2;
 }
 
 // Ordinary immutable handles are small inode numbers; native handles own snapshots.
@@ -265,30 +271,38 @@ static struct native_handle *native_of(struct fuse_file_info *fi) {
 // Resolve a pathname to metadata, including negative lookup outcomes.
 static int attributes(const char *path, struct stat *st, struct fuse_file_info *fi) {
     struct native_handle *handle = native_of(fi);
-    size_t inode = handle ? handle->inode : fi && fi->fh > MAX_NODES
-        ? native_directory : fi && fi->fh ? fi->fh : path ? lookup(path) : 0;
+    size_t inode = handle ? handle->inode : path ? lookup(path) : 0;
+    if (!path && fi && fi->fh <= MAX_NODES) inode = fi->fh;
+    if (!path && fi && fi->fh > MAX_NODES && !handle) {
+        native_directory_metadata(st);
+        return observed(RESOLVE, 0, 0);
+    }
     if (!inode) {
-        const char *name = handle ? handle->name : mutable_name(path);
-        if (!name) return observed(RESOLVE, 0, -ENOENT);
-        struct native_handle snapshot;
-        if (!handle) {
-            int result = native_fetch(name, &snapshot);
-            if (result) return observed(RESOLVE, 0, result);
-            handle = &snapshot;
+        if (handle) {
+            native_metadata(st, handle->data.size);
+            return observed(RESOLVE, 0, 0);
         }
-        native_metadata(st, handle->data.size);
+        const char *name = mutable_name(path);
+        if (!name) return observed(RESOLVE, 0, -ENOENT);
+        size_t length;
+        int directory;
+        int result = native_stat(name, &directory, &length);
+        if (result) return observed(RESOLVE, 0, result);
+        if (directory) native_directory_metadata(st);
+        else native_metadata(st, length);
         return observed(RESOLVE, 0, 0);
     }
     metadata(inode, st);
     if (nodes[inode - 1].kind == NATIVE) {
-        struct native_handle snapshot;
         if (!handle) {
-            int result = native_fetch(nodes[inode - 1].content, &snapshot);
+            size_t length;
+            int directory;
+            int result = native_stat(nodes[inode - 1].content, &directory, &length);
             if (result) return observed(RESOLVE, inode, result);
-            handle = &snapshot;
-        }
-        st->st_size = handle->data.size;
-        st->st_blocks = (handle->data.size + 511) / 512;
+            if (directory) return observed(RESOLVE, inode, -EISDIR);
+            st->st_size = length;
+        } else st->st_size = handle->data.size;
+        st->st_blocks = (st->st_size + 511) / 512;
     }
     return observed(RESOLVE, inode, 0);
 }
@@ -298,13 +312,13 @@ static int open_native(size_t inode, const char *name, struct fuse_file_info *fi
     if (fi->flags & (O_APPEND | O_SYNC)) return -EOPNOTSUPP;
     struct native_handle *handle = calloc(1, sizeof(*handle));
     if (!handle) return -ENOMEM;
-    int result = create ? native_namespace(1, name, NULL, 0, handle) : native_fetch(name, handle);
+    int result = create ? native_namespace(1, name, NULL, 0, handle) : 0;
+    if (!result) result = native_open(name, handle, create);
     if (result) {
         free(handle);
         return result;
     }
     handle->inode = inode;
-    strcpy(handle->name, name);
     handle->writable = (fi->flags & O_ACCMODE) != O_RDONLY;
     if (handle->writable && (fi->flags & O_TRUNC)) native_resize(handle, 0);
     fi->fh = (uintptr_t)handle;
@@ -315,12 +329,13 @@ static int open_native(size_t inode, const char *name, struct fuse_file_info *fi
 // Capture the directory stream so changes cannot shift its resume offsets.
 static int open_directory(const char *path, struct fuse_file_info *fi) {
     size_t inode = lookup(path);
-    if (!inode) return -ENOENT;
-    if (!is_directory(nodes[inode - 1].kind)) return -ENOTDIR;
-    if (inode != native_directory) return 0;
+    if (inode && !is_directory(nodes[inode - 1].kind)) return -ENOTDIR;
+    if (inode && inode != native_directory) return 0;
+    const char *name = inode ? "" : mutable_name(path);
+    if (!name) return -ENOENT;
     struct node_list *list = calloc(1, sizeof(*list));
     if (!list) return -ENOMEM;
-    int result = nodes_list(native_endpoint, list);
+    int result = native_list(name, list);
     if (result) free(list);
     else fi->fh = (uintptr_t)list | 1;
     return result;
@@ -346,7 +361,8 @@ static int native_entries(void *out, fuse_fill_dir_t fill, off_t off,
         const struct node_summary *entry = &list->items[i];
         if (strlen(entry->name) > 255) continue;
         struct stat st;
-        native_metadata(&st, entry->length);
+        if (entry->generation) native_metadata(&st, entry->length);
+        else native_directory_metadata(&st);
         if (fill(out, entry->name, &st, (off_t)i + 3, 0)) break;
     }
     return 0;
@@ -357,6 +373,14 @@ static int entries(const char *path, void *out, fuse_fill_dir_t fill, off_t off,
                    struct fuse_file_info *fi, enum fuse_readdir_flags flags) {
     (void)flags;
     size_t inode = lookup(path);
+    if (!inode && mutable_name(path)) {
+        if (off < 0) return observed(LIST, 0, -EINVAL);
+        struct stat st;
+        native_directory_metadata(&st);
+        if (off == 0 && fill(out, ".", &st, 1, 0)) return 0;
+        if (off <= 1 && fill(out, "..", &st, 2, 0)) return 0;
+        return observed(LIST, 0, native_entries(out, fill, off, fi));
+    }
     if (!inode) return observed(LIST, 0, -ENOENT);
     if (!is_directory(nodes[inode - 1].kind)) return observed(LIST, inode, -ENOTDIR);
     if (off < 0) return observed(LIST, inode, -EINVAL);
@@ -402,6 +426,19 @@ static int create_file(const char *path, mode_t mode, struct fuse_file_info *fi)
 static int unlink_file(const char *path) {
     const char *name = mutable_name(path);
     return name ? native_namespace(6, name, NULL, 0, NULL) : -EROFS;
+}
+
+// Persist a named directory beneath the native projection.
+static int mkdir_file(const char *path, mode_t mode) {
+    (void)mode;
+    const char *name = mutable_name(path);
+    return name ? native_namespace(7, name, NULL, 0, NULL) : -EROFS;
+}
+
+// Remove a nested directory only when its child namespace is empty.
+static int rmdir_file(const char *path) {
+    const char *name = mutable_name(path);
+    return name ? native_namespace(8, name, NULL, 0, NULL) : -EROFS;
 }
 
 // Restrict atomic replacement to the same declared native directory.
@@ -479,7 +516,7 @@ static int sync_file(const char *path, int datasync, struct fuse_file_info *fi) 
     struct native_handle *handle = native_of(fi);
     if (!handle) return 0;
     if (handle->dirty && !handle->failed) {
-        handle->failed = native_commit(handle->name, handle);
+        handle->failed = native_commit(handle);
         if (!handle->failed) handle->dirty = 0;
     }
     return handle->failed;
@@ -544,6 +581,7 @@ int main(int argc, char **argv) {
         .opendir = open_directory, .releasedir = release_directory,
         .open = open_file, .read = read_file, .readlink = read_link,
         .create = create_file, .unlink = unlink_file, .rename = rename_file,
+        .mkdir = mkdir_file, .rmdir = rmdir_file,
         .write = write_file, .truncate = truncate_file, .fsync = sync_file,
         .flush = flush_file, .release = release_file
     };

@@ -87,6 +87,9 @@ static inline int nodes_broker_error(struct json_object *reply) {
     if (!strcmp(error, "denied")) return -EACCES;
     if (!strcmp(error, "conflict")) return -ESTALE;
     if (!strcmp(error, "exists")) return -EEXIST;
+    if (!strcmp(error, "not_directory")) return -ENOTDIR;
+    if (!strcmp(error, "is_directory")) return -EISDIR;
+    if (!strcmp(error, "not_empty")) return -ENOTEMPTY;
     if (!strcmp(error, "not_found")) return -ENOENT;
     if (!strcmp(error, "invalid")) return -EINVAL;
     if (!strcmp(error, "storage outcome unavailable")) return -EIO;

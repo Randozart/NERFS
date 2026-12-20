@@ -5,7 +5,16 @@ import errno
 import os
 from pathlib import Path
 
-from workspace_nodes import CREATE, DELETE, RENAME, REPLACE, Storage, Views
+from workspace_nodes import (
+    CREATE,
+    DELETE,
+    MKDIR,
+    RENAME,
+    REPLACE,
+    RMDIR,
+    Storage,
+    Views,
+)
 
 
 def expect_stale(fd):
@@ -49,6 +58,7 @@ def main():
         (REPLACE, 3, "report"), (REPLACE, 4, "report")
     ]
     check_editor_save(Path("/mnt-graph"))
+    check_tree_move(Path("/mnt-graph/work"))
 
 
 def check_editor_save(mount):
@@ -80,6 +90,37 @@ def check_editor_save(mount):
     assert Storage("/native.sqlite").snapshot("report") == (2, b"persistent")
     events = Views("/branch.sqlite").commit_events()
     assert [row[2] for row in events] == [REPLACE, REPLACE, CREATE, REPLACE, RENAME, DELETE]
+
+
+def check_tree_move(work):
+    """Keep the original file handle writable across a cross-directory move."""
+    incoming = work / "incoming"
+    project = work / "project"
+    incoming.mkdir()
+    project.mkdir()
+    source = incoming / "note"
+    target = project / "note"
+    with source.open("xb", buffering=0) as writer:
+        writer.write(b"before")
+        os.fsync(writer.fileno())
+        os.replace(source, target)
+        assert target.read_bytes() == b"before"
+        writer.seek(0)
+        writer.write(b"moved!")
+        os.fsync(writer.fileno())
+    assert target.read_bytes() == b"moved!"
+    assert sorted(os.listdir(project)) == ["note"]
+    try:
+        project.rmdir()
+    except OSError as error:
+        assert error.errno == errno.ENOTEMPTY
+    else:
+        raise AssertionError("removed a nonempty directory")
+    incoming.rmdir()
+    assert Storage("/native.sqlite").snapshot("report") == (2, b"persistent")
+    events = Views("/branch.sqlite").commit_events()
+    assert [row[2] for row in events[-7:]] == [MKDIR, MKDIR, CREATE, REPLACE, RENAME, REPLACE, RMDIR]
+    assert events[-3][4:] == ("incoming/note", "project/note")
 
 
 if __name__ == "__main__":
