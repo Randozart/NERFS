@@ -123,3 +123,11 @@ then the context manager waited 20 more seconds before SIGKILL. An immediate
 rerun against the same staged binaries printed `NERFS_VM_PASSED`. The issue
 tracks measuring/raising the guest startup budget or emitting bounded broker
 progress before socket bind; no production deadlock has been established.
+
+## 2026-12-20 12:19 CET
+
+The full staged VM run at `8385267` passed the mounted node and
+lease checks associated with NERFS #1–#4. The broker readiness and
+replay rejection phases passed with separate bounded waits and
+explicit rejection checks. This covers the failure sites reported
+in NERFS #5 and #6. It is one passing rerun under TCG.
