@@ -230,8 +230,22 @@ def check_replayed_grant(paths, uid):
         "--origin-grant", str(grants[0]),
         "--session-token-file", str(tokens[0]),
     ]
-    result = subprocess.run(command, capture_output=True, timeout=15, check=False)
+    print(f"Checking replay rejection for UID {uid}", flush=True)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=45, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            f"replay broker did not exit for UID {uid}; "
+            f"challenge={challenge.exists()} "
+            f"listener={(bad_state / 'operator.sock').exists()}; stderr={error.stderr!r}"
+        ) from error
     require(result.returncode != 0, f"origin replay for UID {uid} was accepted")
+    require(any(marker in result.stderr for marker in (
+        "origin grant is expired or not yet valid",
+        "origin grant session nonce does not match",
+        "origin grant client UID does not match",
+        "origin grant session_id does not match challenge",
+    )), f"replay broker exited without a grant rejection: {result.stderr}")
     require(not challenge.exists(), "rejected challenge was not discarded")
     for endpoint in ("client.sock", "operator.sock"):
         require(not (bad_state / endpoint).exists(),

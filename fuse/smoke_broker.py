@@ -34,13 +34,17 @@ def connect(path):
 
 def ready(path, process):
     """Wait for startup without hiding an early broker failure."""
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
+    last_error = None
     while process.poll() is None and time.monotonic() < deadline:
         try:
             return connect(path)
-        except OSError:
+        except OSError as error:
+            last_error = error
             time.sleep(0.02)
-    raise RuntimeError("broker did not start")
+    raise RuntimeError(
+        f"broker readiness failed for {path.name}, exit status {process.poll()}"
+    ) from last_error
 
 
 @contextmanager

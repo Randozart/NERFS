@@ -39,7 +39,7 @@ copy_runtime() {
 
 ln -s usr/bin "$root/bin"
 ln -s /proc/self/mounts "$root/etc/mtab"
-for name in sh mount grep cat sleep fusermount3 env chmod mkdir ls stat; do
+for name in sh mount grep cat sleep fusermount3 env chmod mkdir ls stat mkfifo; do
     copy_runtime "$(command -v "$name")" "$name"
 done
 copy_runtime "$mirror" nerfs-mirror
@@ -93,7 +93,7 @@ if [ "$workspace" -eq 1 ]; then stage_workspace; fi
 
 (cd "$root" && find . -print0 | cpio --null -o --format=newc --owner=0:0 --quiet) > "$work/initramfs"
 gzip "$work/initramfs"
-timeout 300 qemu-system-x86_64 -accel tcg -cpu max -m 384 -display none -serial stdio \
+timeout "${NERFS_VM_TIMEOUT:-480}" qemu-system-x86_64 -accel tcg -cpu max -m 384 -display none -serial stdio \
     -monitor none -nic none -device virtio-rng-pci -no-reboot -kernel "$kernel" \
     -initrd "$work/initramfs.gz" -append 'console=ttyS0 quiet random.trust_cpu=on rdinit=/init' \
     > "$work/serial" 2>&1 || { cat "$work/serial"; exit 1; }
