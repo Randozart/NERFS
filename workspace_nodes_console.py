@@ -102,6 +102,14 @@ def run_query(store, args):
     elif args.command == "list-views":
         for name in store.saved_views():
             print(name)
+    elif args.command == "enable-events":
+        store.enable_commit_events()
+    elif args.command == "events":
+        fields = ("sequence", "operation", "kind", "generation", "source", "target")
+        for row in store.commit_events():
+            print(json.dumps({"version": 1, **dict(zip(fields, row, strict=True))}))
+    elif args.command == "ack-event":
+        store.acknowledge_event(args.sequence)
     else:
         generation = store.receipt(args.operation)
         print(
@@ -148,6 +156,9 @@ def arguments():
     commands.add_parser("save-view").add_argument("name")
     commands.add_parser("list-views")
     commands.add_parser("export-history")
+    commands.add_parser("enable-events")
+    commands.add_parser("events")
+    commands.add_parser("ack-event").add_argument("sequence", type=int)
     receipt = commands.add_parser("receipt")
     receipt.add_argument("operation")
     return parser.parse_args()
@@ -161,7 +172,8 @@ def main():
         if args.command == "init":
             print("Initialized synthetic node store.")
         elif args.command in {
-            "cat", "list", "receipt", "export-view", "save-view", "list-views", "export-history"
+            "cat", "list", "receipt", "export-view", "save-view", "list-views",
+            "export-history", "enable-events", "events", "ack-event",
         }:
             run_query(store, args)
         else:

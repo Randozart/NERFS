@@ -48,6 +48,24 @@ class NodeStorageTests(unittest.TestCase):
             ["/history/morning/report", "hex", "6265666f7265"],
         ])
 
+    def test_commit_events_only_record_committed_new_operations(self):
+        """Reopen pending events, acknowledge one, and preserve receipt idempotence."""
+        self.store.create("first", "report", b"before")
+        self.assertEqual(self.store.commit_events(), [])
+        self.store.enable_commit_events()
+        self.store.replace("second", "report", 1, b"after")
+        self.store.replace("second", "report", 1, b"after")
+        with self.assertRaises(storage.GenerationConflict):
+            self.store.replace("stale", "report", 1, b"stale")
+        reopened = storage.Storage(self.path)
+        ((sequence, operation, _, generation, name, target),) = reopened.commit_events()
+        self.assertEqual((operation, generation, name, target), ("second", 2, "report", None))
+        reopened.acknowledge_event(sequence)
+        reopened.replace("second", "report", 1, b"after")
+        self.assertEqual(reopened.commit_events(), [])
+        reopened.replace("third", "report", 2, b"next")
+        self.assertGreater(reopened.commit_events()[0][0], sequence)
+
     def test_create_list_snapshot_and_reopen(self):
         """Create two nodes, list them and preserve state across reopen."""
         self.assertIsNone(self.store.snapshot("alpha"))

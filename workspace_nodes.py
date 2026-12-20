@@ -196,6 +196,17 @@ def initialize(path):
                 name TEXT PRIMARY KEY NOT NULL,
                 manifest BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS node_commit_observer (
+                enabled INTEGER PRIMARY KEY CHECK (enabled = 1)
+            );
+            CREATE TABLE IF NOT EXISTS node_commit_event (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation TEXT NOT NULL UNIQUE,
+                kind INTEGER NOT NULL,
+                generation INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                target TEXT
+            );
             COMMIT;
             """
         )
@@ -394,6 +405,11 @@ class Storage:
             generation = _result(kind, request.expected)
             _mutate(db, kind, request, source_row, generation)
             _record_receipt(db, operation, request_key, generation)
+            db.execute(
+                """INSERT INTO node_commit_event (operation, kind, generation, source, target)
+                   SELECT ?, ?, ?, ?, ? FROM node_commit_observer WHERE enabled = 1""",
+                (operation, kind, generation, request.source, request.target),
+            )
             _require_admission(admit)
             return generation
 
@@ -494,6 +510,26 @@ class Storage:
             return db.execute(
                 "SELECT name, manifest FROM node_view ORDER BY name LIMIT ?", (limit,)
             ).fetchall()
+
+    def enable_commit_events(self):
+        """Enable durable events for subsequent node mutations."""
+        with closing(_connect(self.path)) as db, db:
+            db.execute("INSERT OR IGNORE INTO node_commit_observer VALUES (1)")
+
+    def commit_events(self):
+        """Read a batch of pending effects in transaction order."""
+        with closing(_connect(self.path)) as db:
+            return db.execute(
+                """SELECT sequence, operation, kind, generation, source, target
+                   FROM node_commit_event ORDER BY sequence LIMIT 256"""
+            ).fetchall()
+
+    def acknowledge_event(self, sequence):
+        """Remove one handled event without affecting receipts or sequence reuse."""
+        if sequence < 1:
+            raise ValueError("event sequence must be positive")
+        with closing(_connect(self.path)) as db, db:
+            db.execute("DELETE FROM node_commit_event WHERE sequence = ?", (sequence,))
 
     def receipt(self, operation):
         """Return a durable result generation, or None when unreceipted."""

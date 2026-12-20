@@ -265,3 +265,11 @@ coherent read of the store and commits that captured manifest under the
 requested name even if a concurrent writer has since advanced a node.
 Use `nerfs-nodes DATABASE export-history > history.json` to browse the
 retained versions together under `/history/NAME` in a mounted view.
+
+`nerfs-nodes DATABASE enable-events` enables a durable feed for future
+node commits. `events` prints up to 256 pending records in transaction
+order. After completing its work, a consumer calls `ack-event SEQUENCE`.
+Use the database identity and sequence to deduplicate delivery. Pending
+events survive restart and an exact mutation retry does not enqueue a
+second event. Events contain metadata and omit file bytes. A consumer
+must acknowledge events to keep the queue from growing.
