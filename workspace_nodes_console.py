@@ -108,10 +108,21 @@ def run_view_query(store, args):
             print(name)
 
 
+def read_event_rules(path):
+    """Decode a bounded JSON rules file."""
+    with path.open("rb") as source:
+        contents = source.read(65537)
+    if len(contents) > 65536:
+        raise ValueError("commit rule file exceeds 64 KiB")
+    return json.loads(contents)
+
+
 def run_event_query(store, args):
     """Dispatch durable observer commands."""
     if args.command == "enable-events":
         store.enable_commit_events()
+    elif args.command == "set-event-rules":
+        store.set_commit_rules(read_event_rules(args.rules))
     elif args.command == "events":
         fields = ("sequence", "operation", "kind", "generation", "source", "target")
         for row in store.commit_events():
@@ -167,6 +178,7 @@ def arguments():
     commands.add_parser("list-views")
     commands.add_parser("export-history")
     commands.add_parser("enable-events")
+    commands.add_parser("set-event-rules").add_argument("rules", type=Path)
     commands.add_parser("events")
     commands.add_parser("ack-event").add_argument("sequence", type=int)
     commands.add_parser("fork-view").add_argument("branch", type=Path)
@@ -190,13 +202,13 @@ def main():
             print("Initialized synthetic node store.")
         elif args.command in {"cat", "list", "receipt"}:
             run_query(store, args)
-        elif args.command in {"enable-events", "events", "ack-event"}:
+        elif args.command in {"enable-events", "set-event-rules", "events", "ack-event"}:
             run_event_query(Views(store.path), args)
         elif args.command in {"export-view", "save-view", "list-views", "export-history"}:
             run_view_query(Views(store.path), args)
         else:
             report_generation(run_mutation(store, args))
-    except (OSError, ValueError, GenerationConflict) as error:
+    except (OSError, TypeError, ValueError, GenerationConflict) as error:
         raise SystemExit(str(error)) from error
 
 

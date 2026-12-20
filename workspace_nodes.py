@@ -80,6 +80,7 @@ _replay = _signature(_lib, "nerfs_nodes_replay", [I64, CSTR, CSTR], I64)
 _decide = _signature(_lib, "nerfs_nodes_decide", [I64] * 7, I64)
 _result_generation = _signature(_lib, "nerfs_nodes_result_generation", [I64, I64], I64)
 _merge_choice = _signature(_lib, "nerfs_nodes_merge_choice", [I64, I64, I64], I64)
+_observes = _signature(_lib, "nerfs_nodes_observes", [I64] * 5, I64)
 
 MAX_NODE_BYTES = _max_bytes()
 
@@ -201,6 +202,11 @@ def initialize(path):
             );
             CREATE TABLE IF NOT EXISTS node_commit_observer (
                 enabled INTEGER PRIMARY KEY CHECK (enabled = 1)
+            );
+            CREATE TABLE IF NOT EXISTS node_commit_rule (
+                kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 6),
+                name TEXT NOT NULL,
+                PRIMARY KEY (kind, name)
             );
             CREATE TABLE IF NOT EXISTS node_commit_event (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -386,11 +392,29 @@ def _require_admission(admit):
         raise PermissionError("workspace lease closed")
 
 
+def _commit_selector(rule):
+    """Validate a JSON rule and translate its optional name to a database key."""
+    if not isinstance(rule, list) or len(rule) != 2:
+        raise ValueError("expected [kind, name] commit rule")
+    kind, name = rule
+    if not isinstance(kind, int) or isinstance(kind, bool) or not 0 <= kind <= DELETE:
+        raise ValueError("invalid commit rule kind")
+    if name is None:
+        return kind, ""
+    return kind, validate_name(name)
+
+
 def _record_commit_event(db, operation, kind, generation, request):
-    """Insert an outbox event when the store has a commit observer."""
+    """Insert one outbox event if the legacy observer or any rule matches."""
+    enabled = db.execute("SELECT 1 FROM node_commit_observer WHERE enabled = 1").fetchone()
+    if not enabled and not any(
+        _observes(kind, selected, name == "", name == request.source, name == request.target)
+        for selected, name in db.execute("SELECT kind, name FROM node_commit_rule")
+    ):
+        return
     db.execute(
         """INSERT INTO node_commit_event (operation, kind, generation, source, target)
-           SELECT ?, ?, ?, ?, ? FROM node_commit_observer WHERE enabled = 1""",
+           VALUES (?, ?, ?, ?, ?)""",
         (operation, kind, generation, request.source, request.target),
     )
 
@@ -591,6 +615,17 @@ class Views:
         """Enable durable events for subsequent node mutations."""
         with closing(_connect(self.path)) as db, db:
             db.execute("INSERT OR IGNORE INTO node_commit_observer VALUES (1)")
+            db.execute("DELETE FROM node_commit_rule")
+
+    def set_commit_rules(self, rules):
+        """Replace observer selectors atomically without changing pending events."""
+        if not isinstance(rules, list) or len(rules) > 64:
+            raise ValueError("commit rules must be an array of at most 64 entries")
+        selectors = sorted({_commit_selector(rule) for rule in rules})
+        with closing(_connect(self.path)) as db, db:
+            db.execute("DELETE FROM node_commit_observer")
+            db.execute("DELETE FROM node_commit_rule")
+            db.executemany("INSERT INTO node_commit_rule VALUES (?, ?)", selectors)
 
     def commit_events(self):
         """Read a batch of pending effects in transaction order."""
@@ -619,7 +654,8 @@ class Views:
             used = db.execute(
                 """SELECT 1 FROM node UNION ALL SELECT 1 FROM node_branch
                    UNION ALL SELECT 1 FROM node_receipt UNION ALL SELECT 1 FROM node_view
-                   UNION ALL SELECT 1 FROM node_commit_observer LIMIT 1"""
+                   UNION ALL SELECT 1 FROM node_commit_observer
+                   UNION ALL SELECT 1 FROM node_commit_rule LIMIT 1"""
             ).fetchone()
             if used:
                 raise ValueError("branch destination must be an unused store")

@@ -245,3 +245,15 @@ export defn nerfs_nodes_merge_choice(unchanged_branch: Int, unchanged_target: In
     when unchanged_target == 1 { term 1; };
     term -1;
 };
+
+// A commit rule accepts one operation or all operations and an optional name.
+export defn nerfs_nodes_observes(kind: Int, selected: Int, any_name: Int,
+                                source_matches: Int, target_matches: Int)
+    [true]
+    [(term == 0 || term == 1) &&
+     ((term == 1) == ((selected == 0 || selected == kind) &&
+       (any_name == 1 || source_matches == 1 || target_matches == 1)))] -> Int {
+    when (selected == 0 || selected == kind) &&
+         (any_name == 1 || source_matches == 1 || target_matches == 1) { term 1; };
+    term 0;
+};

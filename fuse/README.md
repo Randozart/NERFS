@@ -285,6 +285,16 @@ events survive restart and an exact mutation retry does not enqueue a
 second event. Events contain metadata and omit file bytes. A consumer
 must acknowledge events to keep the queue from growing.
 
+Use `nerfs-nodes DATABASE set-event-rules RULES.json` to replace the
+commit feed's selection. Each JSON rule is `[kind, name]`. Kind `0`
+matches all operations. Kinds `1` through `6` select create, replace,
+append, truncate, rename and delete respectively. A name of `null`
+matches every name. A rename can match either its source or target.
+For example, `[[2, "report"], [5, "report"]]` selects replacements
+and renames involving `report`. Overlapping rules emit one record per
+commit. An empty array disables future events. Rule changes preserve
+pending records, and `enable-events` restores the unfiltered feed.
+
 `nerfs-nodes DATABASE fork-view BRANCH_DATABASE` creates an independent
 editable copy of a native store. Export and mount either store using the
 same view commands. `nerfs-nodes DATABASE merge-view BRANCH_DATABASE`

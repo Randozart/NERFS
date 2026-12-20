@@ -11,6 +11,39 @@ import workspace_nodes as storage
 from workspace_nodes_console import export_history, export_view
 
 
+class CommitRuleTests(unittest.TestCase):
+    """Verify durable commit selection independently of storage transitions."""
+
+    def setUp(self):
+        """Create a fresh node database."""
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "nodes.sqlite"
+        self.store = storage.Storage(self.path)
+        self.views = storage.Views(self.path)
+
+    def test_commit_rules_match_rename_and_preserve_pending_events(self):
+        """Filter commits across reopen and deduplicate overlapping rules."""
+        self.views.enable_commit_events()
+        self.views.set_commit_rules([[storage.RENAME, "report"], [0, "report"]])
+        self.store.create("first", "draft", b"payload")
+        self.store.create("unrelated", "scratch", b"payload")
+        self.store.rename("unrelated-rename", "scratch", 1, "other")
+        self.assertEqual(self.views.commit_events(), [])
+        self.store.rename("rename", "draft", 1, "report")
+        self.store.rename("rename", "draft", 1, "report")
+        reopened = storage.Views(self.path)
+        ((_, operation, kind, _, source, target),) = reopened.commit_events()
+        self.assertEqual((operation, kind, source, target),
+                         ("rename", storage.RENAME, "draft", "report"))
+        with self.assertRaisesRegex(ValueError, "rule kind"):
+            reopened.set_commit_rules([[True, "report"]])
+        self.store.rename("rename-again", "report", 2, "archive")
+        self.assertEqual(len(reopened.commit_events()), 2)
+        reopened.set_commit_rules([])
+        self.store.delete("delete", "archive", 3)
+        self.assertEqual(len(reopened.commit_events()), 2)
+
+
 class NodeStorageTests(unittest.TestCase):
     """Verify node transitions, receipts, bounds and concurrency."""
 
