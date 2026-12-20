@@ -285,3 +285,9 @@ the entire merge. The branch database remains available after merging.
 retained native view in one transaction. It first saves the previous
 head under `RETAIN_AS` and rejects an already-used retention name.
 An existing read-only mount keeps the view it opened.
+
+`nerfs-native-mount DATABASE MOUNTPOINT` opens the flat node store
+read-write for the mounting user. It shares the node adapter's staged
+write semantics. Call `fsync` to commit modified file bytes. Closing a
+dirty handle without a successful sync discards its staged bytes.
+Use `nerfs-mount` for the immutable graph and history projections.

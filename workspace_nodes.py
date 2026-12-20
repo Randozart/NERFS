@@ -534,6 +534,24 @@ class Storage:
                 )
             ]
 
+    def receipt(self, operation):
+        """Return a durable result generation, or None when unreceipted."""
+        validate_operation(operation)
+        with closing(_connect(self.path)) as db:
+            row = db.execute(
+                "SELECT result_generation FROM node_receipt WHERE operation = ?",
+                (operation,),
+            ).fetchone()
+        return None if row is None else row[0]
+
+
+class Views:
+    """Manage named native views, branches and commit-event delivery."""
+
+    def __init__(self, path):
+        """Attach view management to one initialized native node store."""
+        self.path = Storage(path).path
+
     def projection_rows(self, limit):
         """Return at most limit nodes and their bytes in one SQLite snapshot."""
         with closing(_connect(self.path)) as db:
@@ -650,13 +668,3 @@ class Storage:
                 _merge_node(db, key, current.get(key), desired.get(key), f"{operation}:{index}")
                 for index, key in enumerate(sorted(current.keys() | desired.keys()))
             )
-
-    def receipt(self, operation):
-        """Return a durable result generation, or None when unreceipted."""
-        validate_operation(operation)
-        with closing(_connect(self.path)) as db:
-            row = db.execute(
-                "SELECT result_generation FROM node_receipt WHERE operation = ?",
-                (operation,),
-            ).fetchone()
-        return None if row is None else row[0]

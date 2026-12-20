@@ -19,30 +19,30 @@ class NodeStorageTests(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / "nodes.sqlite"
         self.store = storage.Storage(self.path)
+        self.views = storage.Views(self.path)
 
     def test_export_view_pins_binary_contents(self):
         """A later committed replacement leaves the exported bytes intact."""
         self.store.create("first", "café", b"\x00\xff")
-        previous = export_view(self.store)
+        previous = export_view(self.views)
         self.store.replace("second", "café", 1, b"new")
         self.assertEqual(json.loads(previous), [["/café", "hex", "00ff"]])
-        self.assertEqual(json.loads(export_view(self.store)), [["/café", "hex", "6e6577"]])
+        self.assertEqual(json.loads(export_view(self.views)), [["/café", "hex", "6e6577"]])
 
     def test_retained_view_survives_replace_and_reopen(self):
         """Named snapshots stay immutable and visible after reopening."""
         self.store.create("first", "report", b"before")
-        self.store.save_view("morning", export_view(self.store))
+        self.views.save_view("morning", export_view(self.views))
         self.store.replace("second", "report", 1, b"after")
-        reopened = storage.Storage(self.path)
-        self.assertEqual(reopened.saved_views(), ["morning"])
-        self.assertEqual(json.loads(reopened.saved_view("morning")),
+        self.assertEqual(storage.Views(self.path).saved_views(), ["morning"])
+        self.assertEqual(json.loads(storage.Views(self.path).saved_view("morning")),
                          [["/report", "hex", "6265666f7265"]])
         with self.assertRaisesRegex(ValueError, "already exists"):
-            reopened.save_view("morning", export_view(reopened))
+            storage.Views(self.path).save_view("morning", export_view(storage.Views(self.path)))
         with self.assertRaisesRegex(ValueError, "not found"):
-            reopened.saved_view("missing")
-        reopened.save_view("afternoon", export_view(reopened))
-        self.assertEqual(json.loads(export_history(reopened)), [
+            storage.Views(self.path).saved_view("missing")
+        storage.Views(self.path).save_view("afternoon", export_view(storage.Views(self.path)))
+        self.assertEqual(json.loads(export_history(self.views)), [
             ["/history"], ["/history/afternoon"],
             ["/history/afternoon/report", "hex", "6166746572"], ["/history/morning"],
             ["/history/morning/report", "hex", "6265666f7265"],
@@ -51,62 +51,62 @@ class NodeStorageTests(unittest.TestCase):
     def test_commit_events_only_record_committed_new_operations(self):
         """Reopen pending events, acknowledge one, and preserve receipt idempotence."""
         self.store.create("first", "report", b"before")
-        self.assertEqual(self.store.commit_events(), [])
-        self.store.enable_commit_events()
+        self.assertEqual(self.views.commit_events(), [])
+        self.views.enable_commit_events()
         self.store.replace("second", "report", 1, b"after")
         self.store.replace("second", "report", 1, b"after")
         with self.assertRaises(storage.GenerationConflict):
             self.store.replace("stale", "report", 1, b"stale")
         reopened = storage.Storage(self.path)
-        ((sequence, operation, _, generation, name, target),) = reopened.commit_events()
+        ((sequence, operation, _, generation, name, target),) = storage.Views(self.path).commit_events()
         self.assertEqual((operation, generation, name, target), ("second", 2, "report", None))
-        reopened.acknowledge_event(sequence)
+        storage.Views(self.path).acknowledge_event(sequence)
         reopened.replace("second", "report", 1, b"after")
-        self.assertEqual(reopened.commit_events(), [])
+        self.assertEqual(storage.Views(self.path).commit_events(), [])
         reopened.replace("third", "report", 2, b"next")
-        self.assertGreater(reopened.commit_events()[0][0], sequence)
+        self.assertGreater(storage.Views(self.path).commit_events()[0][0], sequence)
 
     def test_branch_merge_is_atomic_and_branches_are_isolated(self):
         """Merge disjoint changes and roll back earlier names on conflict."""
         self.store.create("first", "a", b"one")
         self.store.create("second", "z", b"last")
         branch_path = self.path.with_name("branch.sqlite")
-        self.store.fork(branch_path)
+        self.views.fork(branch_path)
         branch = storage.Storage(branch_path)
         branch.replace("edit-a", "a", 1, b"two")
         self.assertEqual(self.store.snapshot("a"), (1, b"one"))
-        self.assertEqual(self.store.merge(branch_path), 1)
-        self.assertEqual(self.store.merge(branch_path), 0)
+        self.assertEqual(self.views.merge(branch_path), 1)
+        self.assertEqual(self.views.merge(branch_path), 0)
         self.assertEqual(self.store.snapshot("a"), (2, b"two"))
 
         other_path = self.path.with_name("other.sqlite")
-        self.store.fork(other_path)
+        self.views.fork(other_path)
         other = storage.Storage(other_path)
         other.replace("edit-a", "a", 1, b"three")
         other.delete("delete-z", "z", 1)
         self.store.replace("edit-z", "z", 1, b"new")
-        self.store.enable_commit_events()
+        self.views.enable_commit_events()
         with self.assertRaisesRegex(storage.GenerationConflict, "conflict at z"):
-            self.store.merge(other_path)
+            self.views.merge(other_path)
         self.assertEqual(self.store.snapshot("a"), (2, b"two"))
-        self.assertEqual(self.store.commit_events(), [])
+        self.assertEqual(self.views.commit_events(), [])
 
     def test_restore_keeps_the_prior_head_atomically(self):
         """Restore an old head while preserving newer bytes under another name."""
         self.store.create("first", "a", b"old")
-        self.store.save_view("morning", export_view(self.store))
+        self.views.save_view("morning", export_view(self.views))
         self.store.replace("second", "a", 1, b"new")
         self.store.create("third", "b", b"added")
         with self.assertRaisesRegex(ValueError, "already exists"):
-            self.store.restore("morning", "morning")
+            self.views.restore("morning", "morning")
         self.assertEqual(self.store.snapshot("a"), (2, b"new"))
-        self.store.enable_commit_events()
-        self.assertEqual(self.store.restore("morning", "before-restore"), 2)
+        self.views.enable_commit_events()
+        self.assertEqual(self.views.restore("morning", "before-restore"), 2)
         self.assertEqual(self.store.snapshot("a"), (3, b"old"))
         self.assertIsNone(self.store.snapshot("b"))
-        self.assertEqual(self.store.saved_view("before-restore"),
+        self.assertEqual(self.views.saved_view("before-restore"),
                          b'[["/a","hex","6e6577"],["/b","hex","6164646564"]]\n')
-        self.assertEqual(len(self.store.commit_events()), 2)
+        self.assertEqual(len(self.views.commit_events()), 2)
 
     def test_create_list_snapshot_and_reopen(self):
         """Create two nodes, list them and preserve state across reopen."""

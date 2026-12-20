@@ -56,6 +56,11 @@ stage_workspace() {
     copy_runtime "$(command -v dd)" dd
     copy_runtime "$binaries/nerfs-workspace-mount" nerfs-workspace-mount
     copy_runtime "$binaries/nerfs-nodes-mount" nerfs-nodes-mount
+    if [ -x "$binaries/../libexec/nerfs/nerfs-native-adapter" ]; then
+        copy_runtime "$binaries/../libexec/nerfs/nerfs-native-adapter" nerfs-native-adapter
+        install -m755 "$binaries/../libexec/nerfs/workspace_native_mount.py" "$root/usr/bin/nerfs-native-mount"
+        install -m755 "$binaries/../libexec/nerfs/workspace_nodes_console.py" "$root/usr/bin/nerfs-nodes"
+    fi
     install -m4755 "$(command -v fusermount3)" "$root/usr/bin/fusermount3"
     for module in workspace_policy.py workspace_scope.py workspace_broker.py workspace_client.py workspace_record.py workspace_audit.py workspace_nodes.py workspace_nodes_rpc.py workspace_origin.py workspace_trust.py workspace_trust_cli.py workspace_audit_cli.py workspace_access.py workspace_session_binding.py workspace_seccomp.py workspace_isolation.py workspace_session.py; do
         install -m644 "$binaries/../libexec/nerfs/$module" "$root/usr/bin/$module"

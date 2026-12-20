@@ -11,6 +11,7 @@ from workspace_nodes import (
     MAX_NODE_BYTES,
     GenerationConflict,
     Storage,
+    Views,
     encode_native_view,
     encode_projection,
 )
@@ -83,7 +84,19 @@ def run_query(store, args):
     elif args.command == "list":
         for name, generation, length in store.list_nodes():
             print(f"{name}\t{generation}\t{length}")
-    elif args.command == "export-view":
+    else:
+        generation = store.receipt(args.operation)
+        print(
+            "No committed receipt."
+            if generation is None
+            else f"Result generation {generation}."
+        )
+
+
+
+def run_view_query(store, args):
+    """Dispatch snapshot and history queries."""
+    if args.command == "export-view":
         manifest = export_view(store) if args.snapshot is None else store.saved_view(args.snapshot)
         sys.stdout.buffer.write(manifest)
     elif args.command == "export-history":
@@ -93,7 +106,11 @@ def run_query(store, args):
     elif args.command == "list-views":
         for name in store.saved_views():
             print(name)
-    elif args.command == "enable-events":
+
+
+def run_event_query(store, args):
+    """Dispatch durable observer commands."""
+    if args.command == "enable-events":
         store.enable_commit_events()
     elif args.command == "events":
         fields = ("sequence", "operation", "kind", "generation", "source", "target")
@@ -101,13 +118,15 @@ def run_query(store, args):
             print(json.dumps({"version": 1, **dict(zip(fields, row, strict=True))}))
     elif args.command == "ack-event":
         store.acknowledge_event(args.sequence)
+
+def run_view_mutation(views, args):
+    """Apply one view-level change through the native store."""
+    if args.command == "fork-view":
+        views.fork(args.branch)
+    elif args.command == "merge-view":
+        print(f"Merged {views.merge(args.branch)} changes.")
     else:
-        generation = store.receipt(args.operation)
-        print(
-            "No committed receipt."
-            if generation is None
-            else f"Result generation {generation}."
-        )
+        print(f"Restored {views.restore(args.name, args.retain_as)} changes.")
 
 
 def arguments():
@@ -165,19 +184,16 @@ def main():
     args = arguments()
     try:
         store = Storage(args.database.resolve())
-        if args.command == "init":
+        if args.command in {"fork-view", "merge-view", "restore-view"}:
+            run_view_mutation(Views(store.path), args)
+        elif args.command == "init":
             print("Initialized synthetic node store.")
-        elif args.command == "fork-view":
-            store.fork(args.branch)
-        elif args.command == "merge-view":
-            print(f"Merged {store.merge(args.branch)} changes.")
-        elif args.command == "restore-view":
-            print(f"Restored {store.restore(args.name, args.retain_as)} changes.")
-        elif args.command in {
-            "cat", "list", "receipt", "export-view", "save-view", "list-views",
-            "export-history", "enable-events", "events", "ack-event",
-        }:
+        elif args.command in {"cat", "list", "receipt"}:
             run_query(store, args)
+        elif args.command in {"enable-events", "events", "ack-event"}:
+            run_event_query(Views(store.path), args)
+        elif args.command in {"export-view", "save-view", "list-views", "export-history"}:
+            run_view_query(Views(store.path), args)
         else:
             report_generation(run_mutation(store, args))
     except (OSError, ValueError, GenerationConflict) as error:

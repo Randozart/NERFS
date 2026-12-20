@@ -42,7 +42,7 @@ FUSE_LIBS = $(shell pkg-config --libs fuse3)
 POLICY = "$(BUILD_DIR)/policy.o"
 MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 $(FUSE_CFLAGS) -I"$(BUILD_DIR)"
 
-.PHONY: projection-mount check-projection mirror workspace-mount nodes-mount check-mirror install smoke-install
+.PHONY: projection-mount check-projection mirror workspace-mount nodes-mount native-mount check-mirror install smoke-install
 projection-mount:
 	pkg-config --exists fuse3
 	mkdir -p "$(BUILD_DIR)"
@@ -77,10 +77,18 @@ nodes-mount:
 	pkg-config --exists fuse3 json-c
 	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/nodes.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-nodes-mount"
 
-install: projection-mount mirror workspace-mount nodes-mount workspace-lib scope-lib nodes-lib audit-lib origin-lib access-lib
+native-mount:
+	mkdir -p "$(BUILD_DIR)"
+	pkg-config --exists fuse3 json-c
+	$(MIRROR_CC) -DNERFS_NATIVE_MOUNT $(shell pkg-config --cflags json-c) fuse/nodes.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-native-adapter"
+
+install: projection-mount mirror workspace-mount nodes-mount native-mount workspace-lib scope-lib nodes-lib audit-lib origin-lib access-lib
 	install -Dm755 "$(BUILD_DIR)/nerfs-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-workspace-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-nodes-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-nodes-mount"
+	install -Dm755 "$(BUILD_DIR)/nerfs-native-adapter" "$(DESTDIR)$(PREFIX)/libexec/nerfs/nerfs-native-adapter"
+	install -Dm755 workspace_native_mount.py "$(DESTDIR)$(PREFIX)/libexec/nerfs/workspace_native_mount.py"
+	ln -sfnT ../libexec/nerfs/workspace_native_mount.py "$(DESTDIR)$(PREFIX)/bin/nerfs-native-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-mirror" "$(DESTDIR)$(PREFIX)/bin/nerfs-mirror"
 	install -Dm755 "$(BUILD_DIR)/session" "$(DESTDIR)$(PREFIX)/bin/nerfs-trace"
 	install -Dm644 LICENSE "$(DESTDIR)$(PREFIX)/share/licenses/nerfs/LICENSE"

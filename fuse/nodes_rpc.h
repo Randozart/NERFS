@@ -43,6 +43,12 @@ struct node_list {
     struct node_summary *items;
 };
 
+#ifdef NERFS_NATIVE_MOUNT
+#define NODE_MUTATION_COMMAND "native_mutation"
+#else
+#define NODE_MUTATION_COMMAND "node_propose"
+#endif
+
 static inline int nodes_exchange(int fd, struct json_object *request,
                                  struct json_object **reply);
 static inline int nodes_bind_session(int fd);
@@ -441,7 +447,7 @@ static inline struct json_object *nodes_proposal_packet(
     const char *kind_name = nodes_kind_name(kind);
     if (!kind_name || !operation || !source || count > NODE_RPC_MAX_BYTES ||
         length > NODE_RPC_MAX_BYTES || (count && !contents)) return NULL;
-    struct json_object *message = nodes_command("node_propose");
+    struct json_object *message = nodes_command(NODE_MUTATION_COMMAND);
     if (!message) return NULL;
     json_object_object_add(message, "kind", json_object_new_string(kind_name));
     json_object_object_add(message, "operation", json_object_new_string(operation));
@@ -485,10 +491,17 @@ static inline int nodes_submit(const char *endpoint, int kind, const char *sourc
     int64_t number = 0;
     int64_t committed = -1;
     result = nodes_exchange(fd, message, &reply);
+#ifdef NERFS_NATIVE_MOUNT
+    (void)number;
+    if (!result) result = nodes_integer_field(reply, "generation", &committed);
+    if (result == -EIO)
+        fprintf(stderr, "Native commit outcome unknown. Query receipt %s.\n", operation);
+#else
     if (!result) result = nodes_integer_field(reply, "request", &number);
-    if (reply) json_object_put(reply);
     if (!result) result = nodes_await_approval(fd, number);
     if (!result) result = nodes_commit(fd, number, operation, &committed);
+#endif
+    if (reply) json_object_put(reply);
     close(fd);
     if (!result) {
         int64_t want = 0;
