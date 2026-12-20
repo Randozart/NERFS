@@ -159,6 +159,8 @@ def arguments():
     commands.add_parser("enable-events")
     commands.add_parser("events")
     commands.add_parser("ack-event").add_argument("sequence", type=int)
+    commands.add_parser("fork-view").add_argument("branch", type=Path)
+    commands.add_parser("merge-view").add_argument("branch", type=Path)
     receipt = commands.add_parser("receipt")
     receipt.add_argument("operation")
     return parser.parse_args()
@@ -171,6 +173,10 @@ def main():
         store = Storage(args.database.resolve())
         if args.command == "init":
             print("Initialized synthetic node store.")
+        elif args.command == "fork-view":
+            store.fork(args.branch)
+        elif args.command == "merge-view":
+            print(f"Merged {store.merge(args.branch)} changes.")
         elif args.command in {
             "cat", "list", "receipt", "export-view", "save-view", "list-views",
             "export-history", "enable-events", "events", "ack-event",

@@ -273,3 +273,10 @@ Use the database identity and sequence to deduplicate delivery. Pending
 events survive restart and an exact mutation retry does not enqueue a
 second event. Events contain metadata and omit file bytes. A consumer
 must acknowledge events to keep the queue from growing.
+
+`nerfs-nodes DATABASE fork-view BRANCH_DATABASE` creates an independent
+editable copy of a native store. Export and mount either store using the
+same view commands. `nerfs-nodes DATABASE merge-view BRANCH_DATABASE`
+uses the original fork as the base for a three-way merge. Changes are
+compared by name and bytes. A conflicting edit or deletion rolls back
+the entire merge. The branch database remains available after merging.

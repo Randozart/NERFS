@@ -235,3 +235,13 @@ export defn nerfs_nodes_result_generation(kind: Int, expected: Int) -> Int {
     when expected < 1 { term -1; };
     term node_generation_after(expected);
 };
+// A three-way merge applies a branch change only if the target is still at base.
+export defn nerfs_nodes_merge_choice(unchanged_branch: Int, unchanged_target: Int, equal: Int)
+    [true]
+    [((unchanged_branch == 1 || equal == 1) && term == 0) ||
+     (unchanged_branch != 1 && equal != 1 &&
+      ((unchanged_target == 1 && term == 1) || (unchanged_target != 1 && term == -1)))] -> Int {
+    when unchanged_branch == 1 || equal == 1 { term 0; };
+    when unchanged_target == 1 { term 1; };
+    term -1;
+};

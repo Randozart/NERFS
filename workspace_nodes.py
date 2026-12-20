@@ -4,6 +4,7 @@
 import ctypes
 import os
 import sqlite3
+import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +78,7 @@ _max_bytes = _signature(_lib, "nerfs_nodes_max_bytes", [], I64)
 _replay = _signature(_lib, "nerfs_nodes_replay", [I64, CSTR, CSTR], I64)
 _decide = _signature(_lib, "nerfs_nodes_decide", [I64] * 7, I64)
 _result_generation = _signature(_lib, "nerfs_nodes_result_generation", [I64, I64], I64)
+_merge_choice = _signature(_lib, "nerfs_nodes_merge_choice", [I64, I64, I64], I64)
 
 MAX_NODE_BYTES = _max_bytes()
 
@@ -206,6 +208,13 @@ def initialize(path):
                 generation INTEGER NOT NULL,
                 source TEXT NOT NULL,
                 target TEXT
+            );
+            CREATE TABLE IF NOT EXISTS node_branch (
+                source TEXT PRIMARY KEY NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS node_branch_base (
+                name TEXT PRIMARY KEY NOT NULL,
+                contents BLOB NOT NULL
             );
             COMMIT;
             """
@@ -376,6 +385,34 @@ def _require_admission(admit):
         raise PermissionError("workspace lease closed")
 
 
+def _record_commit_event(db, operation, kind, generation, request):
+    """Insert an outbox event when the store has a commit observer."""
+    db.execute(
+        """INSERT INTO node_commit_event (operation, kind, generation, source, target)
+           SELECT ?, ?, ?, ?, ? FROM node_commit_observer WHERE enabled = 1""",
+        (operation, kind, generation, request.source, request.target),
+    )
+
+
+def _merge_node(db, name, base, candidate, operation):
+    """Apply one three-way decision under the target writer lock."""
+    node = _node_row(db, name)
+    current = None if node is None else node[1]
+    choice = _merge_choice(candidate == base, current == base, candidate == current)
+    if choice == -1:
+        raise GenerationConflict(f"branch conflict at {name}")
+    if choice == 0:
+        return False
+    expected = 0 if node is None else node[0]
+    kind = DELETE if candidate is None else CREATE if node is None else REPLACE
+    request = NodeRequest(name, expected=expected, contents=candidate)
+    _authorize(kind, request, node, 0)
+    generation = _result(kind, expected)
+    _mutate(db, kind, request, node, generation)
+    _record_commit_event(db, operation, kind, generation, request)
+    return True
+
+
 class Storage:
     """Transactional multi-node synthetic storage with durable receipts."""
 
@@ -405,11 +442,7 @@ class Storage:
             generation = _result(kind, request.expected)
             _mutate(db, kind, request, source_row, generation)
             _record_receipt(db, operation, request_key, generation)
-            db.execute(
-                """INSERT INTO node_commit_event (operation, kind, generation, source, target)
-                   SELECT ?, ?, ?, ?, ? FROM node_commit_observer WHERE enabled = 1""",
-                (operation, kind, generation, request.source, request.target),
-            )
+            _record_commit_event(db, operation, kind, generation, request)
             _require_admission(admit)
             return generation
 
@@ -530,6 +563,46 @@ class Storage:
             raise ValueError("event sequence must be positive")
         with closing(_connect(self.path)) as db, db:
             db.execute("DELETE FROM node_commit_event WHERE sequence = ?", (sequence,))
+
+    def fork(self, destination):
+        """Freeze a parent snapshot and initialize an isolated editable branch."""
+        branch = Storage(destination)
+        if Path(branch.path).resolve() == Path(self.path).resolve():
+            raise ValueError("branch and source must differ")
+        with closing(_connect(self.path)) as source, closing(_connect(branch.path)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            # Receipts and retained views also identify an already-used store.
+            used = db.execute(
+                """SELECT 1 FROM node UNION ALL SELECT 1 FROM node_branch
+                   UNION ALL SELECT 1 FROM node_receipt UNION ALL SELECT 1 FROM node_view
+                   UNION ALL SELECT 1 FROM node_commit_observer LIMIT 1"""
+            ).fetchone()
+            if used:
+                raise ValueError("branch destination must be an unused store")
+            rows = source.execute("SELECT name, contents FROM node").fetchall()
+            db.execute("INSERT INTO node_branch VALUES (?)", (str(Path(self.path).resolve()),))
+            db.executemany("INSERT INTO node_branch_base VALUES (?, ?)", rows)
+            db.executemany("INSERT INTO node VALUES (?, 1, ?)", rows)
+
+    def merge(self, branch_path):
+        """Merge disjoint branch changes atomically and reject conflicting names."""
+        if not Path(branch_path).is_file():
+            raise ValueError("branch database not found")
+        with closing(_connect(branch_path)) as branch, closing(_connect(self.path)) as db, db:
+            branch.execute("BEGIN")
+            source = branch.execute("SELECT source FROM node_branch").fetchone()
+            if source != (str(Path(self.path).resolve()),):
+                raise ValueError("branch belongs to a different source")
+            base = dict(branch.execute("SELECT name, contents FROM node_branch_base"))
+            edited = dict(branch.execute("SELECT name, contents FROM node"))
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            operation = uuid.uuid4().hex
+            return sum(
+                _merge_node(db, name, base.get(name), edited.get(name), f"{operation}:{index}")
+                for index, name in enumerate(sorted(base.keys() | edited.keys()))
+            )
 
     def receipt(self, operation):
         """Return a durable result generation, or None when unreceipted."""

@@ -66,6 +66,31 @@ class NodeStorageTests(unittest.TestCase):
         reopened.replace("third", "report", 2, b"next")
         self.assertGreater(reopened.commit_events()[0][0], sequence)
 
+    def test_branch_merge_is_atomic_and_branches_are_isolated(self):
+        """Merge disjoint changes and roll back earlier names on conflict."""
+        self.store.create("first", "a", b"one")
+        self.store.create("second", "z", b"last")
+        branch_path = self.path.with_name("branch.sqlite")
+        self.store.fork(branch_path)
+        branch = storage.Storage(branch_path)
+        branch.replace("edit-a", "a", 1, b"two")
+        self.assertEqual(self.store.snapshot("a"), (1, b"one"))
+        self.assertEqual(self.store.merge(branch_path), 1)
+        self.assertEqual(self.store.merge(branch_path), 0)
+        self.assertEqual(self.store.snapshot("a"), (2, b"two"))
+
+        other_path = self.path.with_name("other.sqlite")
+        self.store.fork(other_path)
+        other = storage.Storage(other_path)
+        other.replace("edit-a", "a", 1, b"three")
+        other.delete("delete-z", "z", 1)
+        self.store.replace("edit-z", "z", 1, b"new")
+        self.store.enable_commit_events()
+        with self.assertRaisesRegex(storage.GenerationConflict, "conflict at z"):
+            self.store.merge(other_path)
+        self.assertEqual(self.store.snapshot("a"), (2, b"two"))
+        self.assertEqual(self.store.commit_events(), [])
+
     def test_create_list_snapshot_and_reopen(self):
         """Create two nodes, list them and preserve state across reopen."""
         self.assertIsNone(self.store.snapshot("alpha"))
