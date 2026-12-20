@@ -81,6 +81,36 @@ static void check_events(void) {
     close(channel[1]);
 }
 
+// Route matching outcomes to declaration-order rules on a separate pipe.
+static void check_rules(void) {
+    assert(parse_rules("[]") == -1);
+    assert(parse_rules("[[8,\"/unknown\",0]]") == -1);
+    assert(parse_rules("[[2,\"*\",3]]") == -1);
+    assert(parse_rules("[[8,\"/hall/report\\u0000extra\",3]]") == -1);
+    assert(parse_rules("[[8,\"/hall/report\",3],[1,\"*\",2],[2,\"/\",1]]") == 0);
+    int channel[2];
+    assert(pipe(channel) == 0);
+    char descriptor[20];
+    snprintf(descriptor, sizeof(descriptor), "%d", channel[1]);
+    assert(configure_events(descriptor, NULL) == 0);
+    event_sequence = event_drops = 0;
+    assert(observed(READ, 4, 0) == 0 && !event_sequence);
+    assert(observed(READ, 3, 5) == 5 && !event_sequence);
+    assert(observed(READ, 4, 2) == 2 && event_sequence == 1);
+    assert(observed(RESOLVE, 0, -ENOENT) == -ENOENT && event_sequence == 2);
+    assert(observed(LIST, 1, 0) == 0 && event_sequence == 3);
+    close(channel[1]);
+    char records[1024];
+    ssize_t size = read(channel[0], records, sizeof(records) - 1);
+    assert(size > 0);
+    records[size] = 0;
+    const char *first = strstr(records, "\"rule\":1");
+    const char *second = strstr(records, "\"rule\":2");
+    const char *third = strstr(records, "\"rule\":3");
+    assert(first && second && third && first < second && second < third);
+    close(channel[0]);
+}
+
 // Reject invalid entries before a mount can publish them.
 int main(void) {
     const char *good =
@@ -112,5 +142,6 @@ int main(void) {
     assert(read_file(NULL, link, sizeof(link), 0, &binary) == 2);
     assert(link[0] == 0 && (unsigned char)link[1] == 255);
     check_events();
+    check_rules();
     return 0;
 }

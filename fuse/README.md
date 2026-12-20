@@ -252,6 +252,17 @@ Cached operations may never reach the callback. A full or closed
 pipe drops the event without changing the filesystem result. Sequence
 gaps show missing records, and shutdown reports the total on stderr.
 
+Use `nerfs-mount MANIFEST MOUNTPOINT --rules RULES EVENT_FD` to select
+specific callbacks and outcomes. `RULES` is a JSON array of up to 64
+`[operation, path, outcome]` entries. Use the same operation numbers as
+above. Supply an exact projected path or `"*"` to match any inode,
+including failed lookups. Outcome `0` matches all results, `1` matches
+success, `2` matches errors, and `3` matches reads returning bytes.
+For example, `[[8, "/hall/report.txt", 3], [1, "*", 2]]` emits successful
+nonempty reads of the report and failed metadata callbacks. Each matching
+rule emits its own event in declaration order. The `rule` field is its
+one-based position. In mask mode, `rule` is zero.
+
 To publish the current contents of a persistent node store as a flat
 read-only view, run `nerfs-nodes DATABASE export-view > view.json` and
 mount the result. The exporter reads names and bytes in a single SQLite

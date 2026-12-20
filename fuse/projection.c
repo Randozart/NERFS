@@ -16,11 +16,15 @@
 #define MAX_MANIFEST (1024 * 1024)
 
 typedef int64_t (*manifest_entry)(int64_t, int64_t, int64_t, int64_t, int64_t);
+typedef int64_t (*rule_entry)(int64_t, int64_t, int64_t);
 extern int64_t projection_manifest(int64_t *state, int64_t input, manifest_entry emit);
+extern int64_t projection_rules(int64_t *state, int64_t input, rule_entry emit);
 extern int64_t projection_edge(int64_t inode, int64_t parent, int64_t directory);
 extern int64_t projection_listed(int64_t inode, int64_t parent, int64_t directory, int64_t offset);
 extern int64_t projection_read(int64_t length, int64_t offset, int64_t requested);
 extern int64_t projection_observed(int64_t mask, int64_t operation);
+extern int64_t projection_matches(int64_t operation, int64_t expected, int64_t inode,
+                                  int64_t target, int64_t result, int64_t outcome);
 
 enum node_kind { DIRECTORY, FILE_NODE, PORTAL };
 
@@ -44,18 +48,34 @@ static int event_fd = -1;
 static int event_mask;
 static uint64_t event_sequence;
 static uint64_t event_drops;
+static struct reaction_rule {
+    int operation;
+    int target;
+    int outcome;
+} rules[64];
+static size_t rule_count;
 
-// Each observer gets its own pipe and a single-threaded callback stream.
-static int observed(enum operation operation, size_t inode, int result) {
-    if (event_fd < 0 || !projection_observed(event_mask, operation)) return result;
+// Deliver one atomic record while preserving the original callback outcome.
+static void emit_event(enum operation operation, size_t inode, int result, size_t rule) {
     ++event_sequence;
     char record[256];
     int bytes = snprintf(record, sizeof(record),
         "{\"version\":1,\"sequence\":%" PRIu64 ",\"operation\":%d,"
-        "\"inode\":%zu,\"result\":%d,\"dropped\":%" PRIu64 "}\n",
-        event_sequence, operation, inode, result, event_drops);
+        "\"inode\":%zu,\"result\":%d,\"dropped\":%" PRIu64 ",\"rule\":%zu}\n",
+        event_sequence, operation, inode, result, event_drops, rule);
     if (bytes < 0 || (size_t)bytes >= sizeof(record) ||
         write(event_fd, record, (size_t)bytes) != bytes) ++event_drops;
+}
+
+// Evaluate every configured rule in declaration order on the callback thread.
+static int observed(enum operation operation, size_t inode, int result) {
+    if (event_fd < 0) return result;
+    if (projection_observed(event_mask, operation)) emit_event(operation, inode, result, 0);
+    for (size_t i = 0; i < rule_count; ++i) {
+        const struct reaction_rule *rule = &rules[i];
+        if (projection_matches(operation, rule->operation, inode, rule->target, result, rule->outcome))
+            emit_event(operation, inode, result, i + 1);
+    }
     return result;
 }
 
@@ -64,8 +84,11 @@ static int configure_events(const char *descriptor, const char *mask) {
     char *end;
     long fd = strtol(descriptor, &end, 10);
     if (!descriptor[0] || *end || fd < 3 || fd > INT_MAX) return -1;
-    long selected = strtol(mask, &end, 10);
-    if (!mask[0] || *end || selected < 1 || selected > 31) return -1;
+    long selected = 0;
+    if (mask) {
+        selected = strtol(mask, &end, 10);
+        if (!mask[0] || *end || selected < 1 || selected > 31) return -1;
+    }
     struct stat status;
     if (fstat((int)fd, &status) || !S_ISFIFO(status.st_mode)) return -1;
     int flags = fcntl((int)fd, F_GETFL);
@@ -83,6 +106,21 @@ static size_t lookup(const char *path) {
     for (size_t i = 0; i < count; ++i)
         if (!strcmp(nodes[i].path, path)) return i + 1;
     return 0;
+}
+
+// Bind an exact rule to its immutable projected identity. Wildcards include missing names.
+static int64_t add_rule(int64_t operation, int64_t path_address, int64_t outcome) {
+    const char *path = (const char *)(intptr_t)path_address;
+    int target = !strcmp(path, "*") ? -1 : (int)lookup(path);
+    if (!target || rule_count >= sizeof(rules) / sizeof(*rules)) return -1;
+    rules[rule_count++] = (struct reaction_rule){operation, target, outcome};
+    return 0;
+}
+
+// Parse only after the referenced projection has been fully validated.
+static int parse_rules(const char *text) {
+    int64_t state = 0;
+    return projection_rules(&state, (intptr_t)text, add_rule) ? -1 : 0;
 }
 
 // Copy a validated Briev string into process-lifetime projection storage.
@@ -159,7 +197,7 @@ static int parse_manifest(const char *text) {
 }
 
 // Read bounded input and let the Briev parser decode the manifest.
-static int load_manifest(const char *name) {
+static int load_configuration(const char *name, int (*parse)(const char *)) {
     static char buffer[MAX_MANIFEST + 1];
     FILE *file = fopen(name, "rb");
     if (!file) return -1;
@@ -168,7 +206,7 @@ static int load_manifest(const char *name) {
     fclose(file);
     if (invalid) return -1;
     buffer[size] = 0;
-    return parse_manifest(buffer);
+    return parse(buffer);
 }
 
 // Supply stable, consistent Linux metadata for each projected inode.
@@ -260,13 +298,18 @@ static void *initialize(struct fuse_conn_info *connection, struct fuse_config *c
 
 // Validate before publishing a foreground owner-only mount.
 int main(int argc, char **argv) {
-    if ((argc != 3 && argc != 5) || !argv[2][0] || argv[2][0] == '-' ||
-        (argc == 5 && configure_events(argv[3], argv[4]))) {
-        fprintf(stderr, "Usage: nerfs-mount MANIFEST MOUNTPOINT [EVENT_FD EVENT_MASK]\n");
+    int with_rules = argc == 6 && !strcmp(argv[3], "--rules");
+    if ((argc != 3 && argc != 5 && !with_rules) || !argv[2][0] || argv[2][0] == '-') {
+        fprintf(stderr, "Usage: nerfs-mount MANIFEST MOUNTPOINT [EVENT_FD EVENT_MASK | --rules RULES EVENT_FD]\n");
         return 2;
     }
-    if (load_manifest(argv[1])) {
+    if (load_configuration(argv[1], parse_manifest)) {
         fprintf(stderr, "Invalid NERFS projection manifest\n");
+        return 2;
+    }
+    if ((with_rules && (load_configuration(argv[4], parse_rules) || configure_events(argv[5], NULL))) ||
+        (argc == 5 && configure_events(argv[3], argv[4]))) {
+        fputs("Invalid NERFS observer configuration\n", stderr);
         return 2;
     }
     const struct fuse_operations ops = {

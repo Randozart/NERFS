@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import "glue/c.bv";
 
+// A reaction matches the configured operation, object and callback outcome.
+export defn projection_matches(operation: Int, expected: Int, inode: Int,
+                                target: Int, result: Int, outcome: Int)
+    [true]
+    [((term == 1) == (operation == expected && (target == -1 || target == inode) &&
+       (outcome == 0 || (outcome == 1 && result >= 0) ||
+        (outcome == 2 && result < 0) || (outcome == 3 && result > 0)))) &&
+     (term == 0 || term == 1)] -> Int {
+    when operation != expected || (target != -1 && target != inode) { term 0; };
+    when outcome == 0 || (outcome == 1 && result >= 0) ||
+         (outcome == 2 && result < 0) || (outcome == 3 && result > 0) { term 1; };
+    term 0;
+};
+
 // These masks encode the five callback classes in order.
 export defn projection_observed(mask: Int, operation: Int)
     [mask >= 0 && mask <= 31 && operation >= 1 && operation <= 16]

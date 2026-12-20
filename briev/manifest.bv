@@ -108,3 +108,29 @@ export defn projection_manifest(input: Int, emit: fn(Int, Int, Int, Int, Int) ->
     };
     term 0;
 };
+
+// Send one parsed rule to the mount, which binds its path to a projected inode.
+defn emit_rule(entry: JsonValue, emit: fn(Int, Int, Int) -> Int) -> Int {
+    when !json_is_array(entry) || json_length(entry) != 3 { term -1; };
+    let operation = match unwrap(json_get_by_index(entry, 0)) { IntVal(n) => n, _ => 0 };
+    let path = match unwrap(json_get_by_index(entry, 1)) { StrVal(s) => s, _ => "" };
+    let outcome = match unwrap(json_get_by_index(entry, 2)) { IntVal(n) => n, _ => -1 };
+    when operation != 1 && operation != 2 && operation != 4 &&
+         operation != 8 && operation != 16 { term -1; };
+    when outcome < 0 || outcome > 3 || (outcome == 3 && operation != 8) { term -1; };
+    when path != "*" && path != "/" && !manifest_path(path, str_len_bytes(path)) { term -1; };
+    term CallPtr#(emit, operation, str_to_c(path), outcome);
+};
+
+// Reject malformed or empty rule configurations before the mount starts.
+export defn projection_rules(input: Int, emit: fn(Int, Int, Int) -> Int) -> Int {
+    let result = json_parse(cstr_to_briev(input));
+    when is_err(result) { term -1; };
+    let value = unwrap(result);
+    let count = json_length(value);
+    when !json_is_array(value) || count < 1 || count > 64 { term -1; };
+    foreach i in 0..count {
+        when emit_rule(unwrap(json_get_by_index(value, i)), emit) != 0 { term -1; };
+    };
+    term 0;
+};

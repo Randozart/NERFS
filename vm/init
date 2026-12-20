@@ -53,7 +53,8 @@ if [ -x /usr/bin/nerfs-mount ]; then
     mkfifo /projection.events
     cat /projection.events > /events.log &
     observer=$!
-    nerfs-mount /a.json /mnt-a 3 10 3>/projection.events &
+    printf '%s\n' '[[8,"/hall/report",3],[2,"/hall",1]]' > /rules.json
+    nerfs-mount /a.json /mnt-a --rules /rules.json 3 3>/projection.events &
     first=$!
     nerfs-mount /b.json /mnt-b &
     second=$!
@@ -77,8 +78,8 @@ if [ -x /usr/bin/nerfs-mount ]; then
     fusermount3 -u /mnt-a
     wait "$first"
     wait "$observer"
-    grep -q '"operation":8,"inode":3,"result":5' /events.log
-    grep -q '"operation":2,"inode":2,"result":0' /events.log
+    grep -q '"operation":8,"inode":3,"result":5,.*"rule":1' /events.log
+    grep -q '"operation":2,"inode":2,"result":0,.*"rule":2' /events.log
     test "$(cat /mnt-b/hall/report)" = second
     fusermount3 -u /mnt-b
     wait "$second"
