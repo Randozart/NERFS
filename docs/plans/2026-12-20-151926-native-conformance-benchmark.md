@@ -38,3 +38,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 - 2026-12-20T15:19:26+01:00 — Plan created before implementation.
 
 - 2026-12-20T15:24:00+01:00 — Added opt-in mounted benchmark for bounded 4 KiB files, serial and concurrent reads, fsync, enumeration and rename. Reports latency, throughput and process memory in JSON. Local driver sanity check passed. Guest and final repository evidence remain external.
+
+- 2026-12-20T15:27:23+01:00 — The focused QEMU run passed and emitted all four metric groups. Recorded the run configuration and measured baseline in vm/README.md. Adapter RSS sampling was added after the guest was staged and has no baseline value in the table.

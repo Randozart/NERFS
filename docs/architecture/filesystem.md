@@ -218,8 +218,9 @@ three-way merge and restore through the node console. Its commit feed stores
 pending delivery in the same transaction as the mutation. Native tree
 snapshots include empty directories, and a merge validates the result
 before applying changes. Sharing base bytes across databases, declarative
-reaction actions, graphical file-manager acceptance and performance measurements
-remain open. [Filesystem usage](../../fuse/README.md#configurable-read-only-projections)
+reaction actions, graphical file-manager acceptance and host performance
+measurements remain open. The focused guest supplies an initial TCG
+baseline for mounted reads and writes. [Filesystem usage](../../fuse/README.md#configurable-read-only-projections) · [Mounted baseline](../../vm/README.md#initial-mounted-baseline)
 
 | Phase | Deliverable | Acceptance criterion |
 | --- | --- | --- |

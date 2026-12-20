@@ -41,6 +41,25 @@ run against an existing writable native directory with
 temporary subtree and removes it when finished. Use a disposable store
 if commit rules or retained receipts make those operations significant.
 
+### Initial mounted baseline
+
+The 20 December 2026 run used Linux `7.3.5-2-cachyos`, QEMU TCG, a
+384 MiB guest, commit events enabled, and 12 files of 4 KiB each.
+The benchmark ran before the Vim and remount checks in the focused guest.
+
+| Workload | Workers | Operations | Operations/s | Median ms | p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Create, write and sync | 1 | 12 | 2.85 | 312.1 | 551.0 |
+| Open, stat and positioned reads | 1 | 96 | 4.44 | 156.6 | 577.6 |
+| Open, stat and positioned reads | 4 | 96 | 4.08 | 734.1 | 2178.4 |
+| Rewrite and sync | 4 | 12 | 2.88 | 868.1 | 2471.2 |
+
+The guest reported 24,412 KiB RSS for the native launcher and 18,256 KiB
+for the benchmark driver. This run predates adapter process sampling.
+The measurements describe one TCG run on an ephemeral guest store.
+Host mounts, physical storage, and other workloads need separate
+measurements.
+
 The full staged run also tests the writable
 workspace mount. The broker runs under guest UID 0 and the mount and
 writer run under guest UID 1. The guest uses a temporary SQLite database. The initramfs includes the
