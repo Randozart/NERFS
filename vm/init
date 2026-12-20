@@ -50,7 +50,10 @@ if [ -x /usr/bin/nerfs-mount ]; then
     mkdir /mnt-a /mnt-b
     printf '%s\n' '[["/hall"],["/hall/report","first"],["/hall/extra"],["/hall/extra/home","portal","/"],["/alias","portal","/hall"],["/loop","portal","/loop"]]' > /a.json
     printf '%s\n' '[["/hall"],["/hall/report","second"]]' > /b.json
-    nerfs-mount /a.json /mnt-a &
+    mkfifo /projection.events
+    cat /projection.events > /events.log &
+    observer=$!
+    nerfs-mount /a.json /mnt-a 3 10 3>/projection.events &
     first=$!
     nerfs-mount /b.json /mnt-b &
     second=$!
@@ -73,6 +76,9 @@ if [ -x /usr/bin/nerfs-mount ]; then
     exec 3<&-
     fusermount3 -u /mnt-a
     wait "$first"
+    wait "$observer"
+    grep -q '"operation":8,"inode":3,"result":5' /events.log
+    grep -q '"operation":2,"inode":2,"result":0' /events.log
     test "$(cat /mnt-b/hall/report)" = second
     fusermount3 -u /mnt-b
     wait "$second"

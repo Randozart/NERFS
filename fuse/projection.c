@@ -3,8 +3,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fuse.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -16,6 +20,7 @@ extern int64_t projection_manifest(int64_t *state, int64_t input, manifest_entry
 extern int64_t projection_edge(int64_t inode, int64_t parent, int64_t directory);
 extern int64_t projection_listed(int64_t inode, int64_t parent, int64_t directory, int64_t offset);
 extern int64_t projection_read(int64_t length, int64_t offset, int64_t requested);
+extern int64_t projection_observed(int64_t mask, int64_t operation);
 
 enum node_kind { DIRECTORY, FILE_NODE, PORTAL };
 
@@ -33,6 +38,45 @@ static size_t count = 1;
 static char strings[MAX_MANIFEST + 2 * MAX_NODES];
 static size_t strings_used;
 static char targets[MAX_NODES][4096];
+
+enum operation { RESOLVE = 1, LIST = 2, OPEN = 4, READ = 8, FOLLOW = 16 };
+static int event_fd = -1;
+static int event_mask;
+static uint64_t event_sequence;
+static uint64_t event_drops;
+
+// Each observer gets its own pipe and a single-threaded callback stream.
+static int observed(enum operation operation, size_t inode, int result) {
+    if (event_fd < 0 || !projection_observed(event_mask, operation)) return result;
+    ++event_sequence;
+    char record[256];
+    int bytes = snprintf(record, sizeof(record),
+        "{\"version\":1,\"sequence\":%" PRIu64 ",\"operation\":%d,"
+        "\"inode\":%zu,\"result\":%d,\"dropped\":%" PRIu64 "}\n",
+        event_sequence, operation, inode, result, event_drops);
+    if (bytes < 0 || (size_t)bytes >= sizeof(record) ||
+        write(event_fd, record, (size_t)bytes) != bytes) ++event_drops;
+    return result;
+}
+
+// Validate an inherited write end before enabling nonblocking delivery.
+static int configure_events(const char *descriptor, const char *mask) {
+    char *end;
+    long fd = strtol(descriptor, &end, 10);
+    if (!descriptor[0] || *end || fd < 3 || fd > INT_MAX) return -1;
+    long selected = strtol(mask, &end, 10);
+    if (!mask[0] || *end || selected < 1 || selected > 31) return -1;
+    struct stat status;
+    if (fstat((int)fd, &status) || !S_ISFIFO(status.st_mode)) return -1;
+    int flags = fcntl((int)fd, F_GETFL);
+    if (flags < 0 || (flags & O_ACCMODE) != O_WRONLY) return -1;
+    if (fcntl((int)fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        fcntl((int)fd, F_SETFD, FD_CLOEXEC) < 0 ||
+        signal(SIGPIPE, SIG_IGN) == SIG_ERR) return -1;
+    event_fd = (int)fd;
+    event_mask = (int)selected;
+    return 0;
+}
 
 // Inode numbers are manifest positions plus one. Zero represents no match.
 static size_t lookup(const char *path) {
@@ -145,9 +189,9 @@ static void metadata(size_t inode, struct stat *st) {
 // Resolve a pathname to metadata, including negative lookup outcomes.
 static int attributes(const char *path, struct stat *st, struct fuse_file_info *fi) {
     size_t inode = fi && fi->fh ? fi->fh : lookup(path);
-    if (!inode) return -ENOENT;
+    if (!inode) return observed(RESOLVE, 0, -ENOENT);
     metadata(inode, st);
-    return 0;
+    return observed(RESOLVE, inode, 0);
 }
 
 // Preserve listing offsets even if the caller's buffer fills.
@@ -156,44 +200,44 @@ static int entries(const char *path, void *out, fuse_fill_dir_t fill, off_t off,
     (void)fi;
     (void)flags;
     size_t inode = lookup(path);
-    if (!inode) return -ENOENT;
-    if (nodes[inode - 1].kind != DIRECTORY) return -ENOTDIR;
-    if (off < 0) return -EINVAL;
+    if (!inode) return observed(LIST, 0, -ENOENT);
+    if (nodes[inode - 1].kind != DIRECTORY) return observed(LIST, inode, -ENOTDIR);
+    if (off < 0) return observed(LIST, inode, -EINVAL);
     struct stat st;
     metadata(inode, &st);
-    if (off == 0 && fill(out, ".", &st, 1, 0)) return 0;
+    if (off == 0 && fill(out, ".", &st, 1, 0)) return observed(LIST, inode, 0);
     metadata(inode == 1 ? 1 : nodes[inode - 1].parent, &st);
-    if (off <= 1 && fill(out, "..", &st, 2, 0)) return 0;
+    if (off <= 1 && fill(out, "..", &st, 2, 0)) return observed(LIST, inode, 0);
     for (size_t i = inode; i < count; ++i) {
         if (!projection_listed(i + 1, nodes[i].parent, inode, off)) continue;
         metadata(i + 1, &st);
         if (fill(out, nodes[i].name, &st, (off_t)i + 2, 0)) break;
     }
-    return 0;
+    return observed(LIST, inode, 0);
 }
 
 // Bind a read-only open to an immutable inode.
 static int open_file(const char *path, struct fuse_file_info *fi) {
     size_t inode = lookup(path);
-    if (!inode) return -ENOENT;
+    if (!inode) return observed(OPEN, 0, -ENOENT);
     if (nodes[inode - 1].kind != FILE_NODE)
-        return nodes[inode - 1].kind == DIRECTORY ? -EISDIR : -ELOOP;
+        return observed(OPEN, inode, nodes[inode - 1].kind == DIRECTORY ? -EISDIR : -ELOOP);
     if ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_APPEND | O_TRUNC)))
-        return -EROFS;
+        return observed(OPEN, inode, -EROFS);
     fi->fh = inode;
-    return 0;
+    return observed(OPEN, inode, 0);
 }
 
 // Return the relative destination to the kernel's symlink resolver.
 static int read_link(const char *path, char *out, size_t size) {
     size_t inode = lookup(path);
-    if (!inode) return -ENOENT;
+    if (!inode) return observed(FOLLOW, 0, -ENOENT);
     const struct node *node = &nodes[inode - 1];
-    if (node->kind != PORTAL || !size) return -EINVAL;
+    if (node->kind != PORTAL || !size) return observed(FOLLOW, inode, -EINVAL);
     size_t length = node->length < size ? node->length : size - 1;
     memcpy(out, node->content, length);
     out[length] = 0;
-    return 0;
+    return observed(FOLLOW, inode, 0);
 }
 
 // Return exactly the requested portion available in the pinned node.
@@ -201,10 +245,10 @@ static int read_file(const char *path, char *out, size_t size, off_t off,
                      struct fuse_file_info *fi) {
     (void)path;
     const struct node *node = &nodes[fi->fh - 1];
-    if (off < 0) return -EINVAL;
+    if (off < 0) return observed(READ, fi->fh, -EINVAL);
     size_t available = projection_read(node->length, off, size > MAX_MANIFEST ? MAX_MANIFEST : size);
     if (available) memcpy(out, node->content + off, available);
-    return (int)available;
+    return observed(READ, fi->fh, (int)available);
 }
 
 // Publish projected inode numbers through stat and directory enumeration.
@@ -216,8 +260,9 @@ static void *initialize(struct fuse_conn_info *connection, struct fuse_config *c
 
 // Validate before publishing a foreground owner-only mount.
 int main(int argc, char **argv) {
-    if (argc != 3 || !argv[2][0] || argv[2][0] == '-') {
-        fprintf(stderr, "Usage: nerfs-mount MANIFEST MOUNTPOINT\n");
+    if ((argc != 3 && argc != 5) || !argv[2][0] || argv[2][0] == '-' ||
+        (argc == 5 && configure_events(argv[3], argv[4]))) {
+        fprintf(stderr, "Usage: nerfs-mount MANIFEST MOUNTPOINT [EVENT_FD EVENT_MASK]\n");
         return 2;
     }
     if (load_manifest(argv[1])) {
@@ -229,6 +274,8 @@ int main(int argc, char **argv) {
         .open = open_file, .read = read_file, .readlink = read_link
     };
     char *args[] = {argv[0], "-f", "-o", "ro,nosuid,nodev,noexec,default_permissions",
-                    argv[2], NULL};
-    return fuse_main(5, args, &ops, NULL);
+                    argv[2], event_fd < 0 ? NULL : "-s", NULL};
+    int result = fuse_main(event_fd < 0 ? 5 : 6, args, &ops, NULL);
+    if (event_drops) fprintf(stderr, "NERFS observer dropped %" PRIu64 " events\n", event_drops);
+    return result;
 }

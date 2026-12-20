@@ -238,3 +238,16 @@ future mounts. Automated checks run with `make check-projection`.
 Briev decodes the JSON manifest, checks parent edges and resume positions,
 and bounds reads. The libfuse adapter supplies Linux metadata and
 holds the projected entries for the lifetime of the mount.
+
+An observer can pass the write end of a dedicated pipe using
+`nerfs-mount MANIFEST MOUNTPOINT EVENT_FD EVENT_MASK`. Pass a mask from
+1 to 31 by adding the desired operation values. Metadata resolution is
+1, directory enumeration is 2, open is 4, read is 8, and readlink is 16.
+The read end receives versioned JSON lines. Each records a mount-local
+sequence, operation, projected inode, result and cumulative drop count.
+Inode zero denotes an unresolved name. Result is the callback's return
+value, including negative errno or a read byte count. The pipe identifies
+the mount instance and the launcher supplies its manifest identity.
+Cached operations may never reach the callback. A full or closed
+pipe drops the event without changing the filesystem result. Sequence
+gaps show missing records, and shutdown reports the total on stderr.

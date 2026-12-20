@@ -46,8 +46,8 @@ MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BIT
 projection-mount:
 	pkg-config --exists fuse3
 	mkdir -p "$(BUILD_DIR)"
-	@out=$$("$(BRIEVC)" build briev/projection.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0 && printf '%s\n' "$$out" | grep -q 'proven (3 own), .* skipped (0 own)'
-	llvm-extract --recursive --func=projection_edge --func=projection_listed --func=projection_read "$(BUILD_DIR)/projection.ll" -o "$(BUILD_DIR)/projection.bc"
+	@out=$$("$(BRIEVC)" build briev/projection.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0 && printf '%s\n' "$$out" | grep -q 'proven (4 own), .* skipped (0 own)'
+	llvm-extract --recursive --func=projection_edge --func=projection_listed --func=projection_read --func=projection_observed "$(BUILD_DIR)/projection.ll" -o "$(BUILD_DIR)/projection.bc"
 	clang -O2 -fPIC -c "$(BUILD_DIR)/projection.bc" -o "$(BUILD_DIR)/projection.o"
 	"$(BRIEVC)" build briev/manifest.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)"
 	$(MIRROR_CC) fuse/projection.c "$(BUILD_DIR)/projection.o" "$(BUILD_DIR)/libmanifest.a" $(LDFLAGS) $(FUSE_LIBS) -lm -o "$(BUILD_DIR)/nerfs-mount"

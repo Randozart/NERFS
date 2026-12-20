@@ -5,8 +5,9 @@ serves configurable, immutable synthetic files and directories. The
 [lab FUSE adapter](../../fuse/nerfs.c)
 mounts either of two fixed synthetic graphs, with optional lab leases. It
 demonstrates identical public paths over distinct fixtures and a return route
-via a relative symlink. General portals and the reaction interface below
-remain proposals.
+via a relative symlink. The standalone mount supports configurable
+internal portals and a best-effort callback event pipe. The broader
+reaction and storage contracts below remain proposals.
 
 NERFS is the **Non-Euclidean Reactive File System**. It owns the namespace
 presented to ordinary Linux clients, the mapping from that namespace to

@@ -56,6 +56,31 @@ static void check_callbacks(void) {
     assert(entries("/hall", &list, capture, offset, NULL, 0) == 0 && !list.next);
 }
 
+// Exercise the real transport without waiting on a stalled or absent reader.
+static void check_events(void) {
+    for (int mask = 0; mask <= 31; ++mask)
+        for (int operation = 1; operation <= 16; operation *= 2)
+            assert(projection_observed(mask, operation) == !!(mask & operation));
+    int channel[2];
+    assert(pipe(channel) == 0);
+    char descriptor[20];
+    snprintf(descriptor, sizeof(descriptor), "%d", channel[1]);
+    assert(configure_events(descriptor, "8") == 0);
+    assert(observed(OPEN, 4, 0) == 0 && !event_sequence);
+    assert(observed(READ, 4, 2) == 2 && event_sequence == 1);
+    char record[256];
+    ssize_t size = read(channel[0], record, sizeof(record) - 1);
+    assert(size > 0);
+    record[size] = 0;
+    assert(strstr(record, "\"operation\":8,\"inode\":4,\"result\":2"));
+    while (!event_drops && event_sequence < 100000)
+        assert(observed(READ, 4, -EINVAL) == -EINVAL);
+    assert(event_drops == 1);
+    close(channel[0]);
+    assert(observed(READ, 4, 0) == 0 && event_drops == 2);
+    close(channel[1]);
+}
+
 // Reject invalid entries before a mount can publish them.
 int main(void) {
     const char *good =
@@ -80,5 +105,6 @@ int main(void) {
            !strcmp(link, "../hall/report"));
     assert(attributes("/loop", &status, NULL) == 0 && S_ISLNK(status.st_mode));
     assert(read_link("/loop", link, sizeof(link)) == 0 && !strcmp(link, "loop"));
+    check_events();
     return 0;
 }

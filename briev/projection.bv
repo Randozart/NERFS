@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import "glue/c.bv";
 
+// These masks encode the five callback classes in order.
+export defn projection_observed(mask: Int, operation: Int)
+    [mask >= 0 && mask <= 31 && operation >= 1 && operation <= 16]
+    [term >= 0 && term <= 1] -> Int {
+    when operation == 1 { term mask % 2; };
+    when operation == 2 { term (mask / 2) % 2; };
+    when operation == 4 { term (mask / 4) % 2; };
+    when operation == 8 { term (mask / 8) % 2; };
+    when operation == 16 { term (mask / 16) % 2; };
+    term 0;
+};
+
 // Every nonroot inode points backward to a directory, so parent walks terminate.
 export defn projection_edge(inode: Int, parent: Int, directory: Int)
     [true]
