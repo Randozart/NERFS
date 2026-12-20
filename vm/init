@@ -45,6 +45,35 @@ check_graph() {
 echo "Checking immutable graphs"
 check_graph --live
 check_graph --lab-cellar
+if [ -x /usr/bin/nerfs-mount ]; then
+    echo "Checking configurable projections"
+    mkdir /mnt-a /mnt-b
+    printf '%s\n' '[["/hall"],["/hall/report","first"],["/hall/extra"]]' > /a.json
+    printf '%s\n' '[["/hall"],["/hall/report","second"]]' > /b.json
+    nerfs-mount /a.json /mnt-a &
+    first=$!
+    nerfs-mount /b.json /mnt-b &
+    second=$!
+    for attempt in 1 2 3 4 5; do
+        if grep -q ' /mnt-a fuse' /proc/mounts && grep -q ' /mnt-b fuse' /proc/mounts; then break; fi
+        kill -0 "$first" "$second"
+        sleep 1
+    done
+    test "$(cat /mnt-a/hall/report)" = first
+    test "$(cat /mnt-b/hall/report)" = second
+    test "$(ls /mnt-a/hall)" = "$(printf 'extra\nreport')"
+    test "$(ls /mnt-b/hall)" = report
+    test "$(stat -c '%i %s' /mnt-a/hall/report)" = '3 5'
+    exec 3< /mnt-a/hall/report
+    printf '%s\n' '[]' > /a.json
+    test "$(cat <&3)" = first
+    exec 3<&-
+    fusermount3 -u /mnt-a
+    wait "$first"
+    test "$(cat /mnt-b/hall/report)" = second
+    fusermount3 -u /mnt-b
+    wait "$second"
+fi
 if [ -f /etc/nerfs-workspace-smoke ]; then
     echo "Checking writable graph"
     python3 -u -B /usr/bin/smoke_record_mount.py /usr/bin

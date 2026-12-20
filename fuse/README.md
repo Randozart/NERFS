@@ -207,3 +207,30 @@ after open returns `ENOENT`. Installed paths also include
 The QEMU smoke exercises multi-node mounts and the challenge-bound session
 with seccomp and replay rejection; `make smoke-install` checks the host
 stage, graph mounts, console and node console.
+
+## Configurable read-only projections
+
+The installed `nerfs-mount MANIFEST MOUNTPOINT` serves an immutable
+synthetic tree independently of Absinthe. Start it in the foreground
+with an empty directory as the mountpoint. For example, save this UTF-8
+JSON as `view.json`.
+
+```json
+[["/hall"], ["/hall/report.txt", "Synthetic report\n"]]
+```
+
+```sh
+mkdir -p "$HOME/nerfs-view"
+nerfs-mount view.json "$HOME/nerfs-view"
+```
+
+In another terminal, read `$HOME/nerfs-view/hall/report.txt` or browse the
+mount in a file manager. Unmount with `fusermount3 -u "$HOME/nerfs-view"`.
+The manifest is limited to 1 MiB and 255 entries plus the implicit root.
+Entries are arrays containing an absolute path and optional file text.
+A path alone declares a directory. Parents must precede their children.
+Each process loads one manifest snapshot. Editing the input affects
+future mounts. Automated checks run with `make check-projection`.
+Briev decodes the JSON manifest, checks parent edges and resume positions,
+and bounds reads. The libfuse adapter supplies Linux metadata and
+holds the projected entries for the lifetime of the mount.

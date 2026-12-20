@@ -1,10 +1,12 @@
 # NERFS filesystem core
 
-**Status:** Proposed contract. The [current FUSE adapter](../../fuse/nerfs.c)
+**Status:** Partial implementation. The [standalone projection mount](../../fuse/README.md#configurable-read-only-projections)
+serves configurable, immutable synthetic files and directories. The
+[lab FUSE adapter](../../fuse/nerfs.c)
 mounts either of two fixed synthetic graphs, with optional lab leases. It
 demonstrates identical public paths over distinct fixtures and a return route
-via a relative symlink. The configurable graph and reaction interface below
-are new work.
+via a relative symlink. General portals and the reaction interface below
+remain proposals.
 
 NERFS is the **Non-Euclidean Reactive File System**. It owns the namespace
 presented to ordinary Linux clients, the mapping from that namespace to

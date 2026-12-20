@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import "glue/c.bv";
+
+// Every nonroot inode points backward to a directory, so parent walks terminate.
+export defn projection_edge(inode: Int, parent: Int, directory: Int)
+    [true]
+    [(term == 0 || term == 1) &&
+     ((term == 1) == (parent >= 1 && parent < inode && directory == 1))] -> Int {
+    when parent >= 1 && parent < inode && directory == 1 { term 1; };
+    term 0;
+};
+
+// A directory stream emits only children whose resume cookie is still ahead.
+export defn projection_listed(inode: Int, parent: Int, directory: Int, offset: Int)
+    [inode > 1 && inode < 257 && offset >= 0]
+    [(term == 0 || term == 1) &&
+     ((term == 1) == (parent == directory && offset <= inode))] -> Int {
+    when parent == directory && offset <= inode { term 1; };
+    term 0;
+};
+
+// Clamp a read to bytes available after the supplied offset.
+export defn projection_read(length: Int, offset: Int, requested: Int)
+    [length >= 0 && offset >= 0 && requested >= 0]
+    [term >= 0 && term <= requested &&
+     ((offset >= length && term == 0) ||
+      (offset < length && term <= length - offset &&
+       (term == requested || term == length - offset)))] -> Int {
+    when offset >= length { term 0; };
+    when requested < length - offset { term requested; };
+    term length - offset;
+};

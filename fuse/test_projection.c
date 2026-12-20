@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+
+#define main projection_main
+#include "projection.c"
+#undef main
+
+struct listing {
+    const char *names[4];
+    ino_t inodes[4];
+    off_t next;
+    size_t count;
+};
+
+// Emulate a buffer with space for one entry to exercise resume cookies.
+static int capture(void *data, const char *name, const struct stat *st, off_t next,
+                   enum fuse_fill_dir_flags flags) {
+    (void)flags;
+    struct listing *list = data;
+    if (list->next) return 1;
+    assert(list->count < 4);
+    list->names[list->count] = name;
+    list->inodes[list->count++] = st->st_ino;
+    list->next = next;
+    return 0;
+}
+
+// Verify read bounds, held identity and resumable enumeration.
+static void check_callbacks(void) {
+    struct fuse_file_info fi = {.flags = O_RDONLY};
+    struct stat st;
+    char bytes[8];
+    assert(open_file("/hall/report", &fi) == 0);
+    assert(attributes(NULL, &st, &fi) == 0);
+    assert(st.st_size == 3 && st.st_ino == 4);
+    assert(read_file(NULL, bytes, sizeof(bytes), 1, &fi) == 2);
+    assert(!memcmp(bytes, "\0B", 2));
+    assert(read_file(NULL, bytes, sizeof(bytes), 3, &fi) == 0);
+    assert(read_file(NULL, bytes, sizeof(bytes), -1, &fi) == -EINVAL);
+    assert(open_file("/hall", &fi) == -EISDIR);
+    assert(attributes("/missing", &st, NULL) == -ENOENT);
+
+    struct listing list = {0};
+    off_t offset = 0;
+    for (int i = 0; i < 4; ++i) {
+        list.next = 0;
+        assert(entries("/hall", &list, capture, offset, NULL, 0) == 0);
+        assert(list.next > offset);
+        offset = list.next;
+    }
+    assert(!strcmp(list.names[0], ".") && list.inodes[0] == 2);
+    assert(!strcmp(list.names[1], "..") && list.inodes[1] == 1);
+    assert(!strcmp(list.names[2], "report") && list.inodes[2] == 4);
+    assert(!strcmp(list.names[3], "empty") && list.inodes[3] == 5);
+    list.next = 0;
+    assert(entries("/hall", &list, capture, offset, NULL, 0) == 0 && !list.next);
+}
+
+// Reject invalid entries before a mount can publish them.
+int main(void) {
+    const char *good =
+        "[[\"/hall\"],[\"/unrelated\",\"\"],[\"/hall/report\",\"A\\u0000B\"],[\"/hall/empty\"]]";
+    assert(parse_manifest(good) == 0);
+    check_callbacks();
+    const char *invalid[] = {
+        "[[\"/hall\"]]", "[[\"/missing/child\"]]", "[[\"/unrelated/child\"]]",
+        "[[\"/hall/..\"]]", "[[\"//bad\"]]", "[[\"/hall/\"]]",
+        "[[\"/bad\\u0000x\"]]", "[[\"/invalid\",null]]", "{}",
+        "[[\"/trailing\"]] false"
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+        assert(parse_manifest(invalid[i]) == -1);
+    return 0;
+}

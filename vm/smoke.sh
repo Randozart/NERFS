@@ -39,10 +39,13 @@ copy_runtime() {
 
 ln -s usr/bin "$root/bin"
 ln -s /proc/self/mounts "$root/etc/mtab"
-for name in sh mount grep cat sleep fusermount3 env chmod; do
+for name in sh mount grep cat sleep fusermount3 env chmod mkdir ls stat; do
     copy_runtime "$(command -v "$name")" "$name"
 done
 copy_runtime "$mirror" nerfs-mirror
+if [ -x "$binaries/nerfs-mount" ]; then
+    copy_runtime "$binaries/nerfs-mount" nerfs-mount
+fi
 
 # Add the Python runtime and separate-UID mount test when the staging has it.
 stage_workspace() {

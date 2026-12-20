@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import "std/json.bv";
+import "glue/c/types.bv";
+
+// Manifest paths use canonical absolute Linux components.
+defn manifest_path(path: String, length: Int) -> Bool {
+    when length < 2 || length >= 4096 || byte_at(path, 0) != 47 { term false; };
+    let start: Int = 1;
+    foreach i in 1..(length + 1) {
+        let byte = byte_at(path, i);
+        when i < length && byte == 0 { term false; };
+        when i == length || byte == 47 {
+            let size = i - start;
+            when size < 1 || size > 255 { term false; };
+            when byte_at(path, start) == 46 &&
+                (size == 1 || (size == 2 && byte_at(path, start + 1) == 46)) {
+                term false;
+            };
+            start = i + 1;
+        };
+    };
+    term true;
+};
+
+// Preserve byte lengths across the host boundary, including embedded NULs.
+defn emit_entry(entry: JsonValue, emit: fn(Int, Int, Int, Int) -> Int) -> Int {
+    let count = json_length(entry);
+    when !json_is_array(entry) || count < 1 || count > 2 { term -1; };
+    let path_value = json_get_by_index(entry, 0);
+    when is_err(path_value) { term -1; };
+    term match unwrap(path_value) {
+        StrVal(path) => {
+            let length = str_len_bytes(path);
+            when !manifest_path(path, length) { term -1; };
+            when count == 1 { term CallPtr#(emit, str_to_c(path), length, 0, 0); };
+            let text_value = json_get_by_index(entry, 1);
+            when is_err(text_value) { term -1; };
+            term match unwrap(text_value) {
+                StrVal(text) => CallPtr#(emit, str_to_c(path), length,
+                                        str_to_c(text), str_len_bytes(text)),
+                _ => -1,
+            };
+        }
+        _ => -1,
+    };
+};
+
+// Load a whole manifest before the FUSE process serves any requests.
+export defn projection_manifest(input: Int, emit: fn(Int, Int, Int, Int) -> Int) -> Int {
+    let result = json_parse(cstr_to_briev(input));
+    when is_err(result) { term -1; };
+    let value = unwrap(result);
+    let count = json_length(value);
+    when !json_is_array(value) || count >= 256 { term -1; };
+    foreach i in 0..count {
+        let entry = json_get_by_index(value, i);
+        when is_err(entry) { term -1; };
+        when emit_entry(unwrap(entry), emit) != 0 { term -1; };
+    };
+    term 0;
+};

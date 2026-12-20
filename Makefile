@@ -42,7 +42,20 @@ FUSE_LIBS = $(shell pkg-config --libs fuse3)
 POLICY = "$(BUILD_DIR)/policy.o"
 MIRROR_CC = $(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 $(FUSE_CFLAGS) -I"$(BUILD_DIR)"
 
-.PHONY: mirror workspace-mount nodes-mount check-mirror install smoke-install
+.PHONY: projection-mount check-projection mirror workspace-mount nodes-mount check-mirror install smoke-install
+projection-mount:
+	pkg-config --exists fuse3
+	mkdir -p "$(BUILD_DIR)"
+	@out=$$("$(BRIEVC)" build briev/projection.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)" --verify-bodies 2>&1); status=$$?; printf '%s\n' "$$out"; test $$status -eq 0 && printf '%s\n' "$$out" | grep -q 'proven (3 own), .* skipped (0 own)'
+	llvm-extract --recursive --func=projection_edge --func=projection_listed --func=projection_read "$(BUILD_DIR)/projection.ll" -o "$(BUILD_DIR)/projection.bc"
+	clang -O2 -fPIC -c "$(BUILD_DIR)/projection.bc" -o "$(BUILD_DIR)/projection.o"
+	"$(BRIEVC)" build briev/manifest.bv --library --stdlib-path "$(abspath $(BRIEV_ROOT)/lib)" --out "$(BUILD_DIR)"
+	$(MIRROR_CC) fuse/projection.c "$(BUILD_DIR)/projection.o" "$(BUILD_DIR)/libmanifest.a" $(LDFLAGS) $(FUSE_LIBS) -lm -o "$(BUILD_DIR)/nerfs-mount"
+
+check-projection: projection-mount
+	$(MIRROR_CC) -UNDEBUG fuse/test_projection.c "$(BUILD_DIR)/projection.o" "$(BUILD_DIR)/libmanifest.a" $(LDFLAGS) $(FUSE_LIBS) -lm -o "$(BUILD_DIR)/check-projection"
+	"$(BUILD_DIR)/check-projection"
+
 mirror: briev
 	pkg-config --exists fuse3
 	llvm-extract --func=step --func=tick_stage --func=remaining --func=fixture "$(BUILD_DIR)/session.ll" -o "$(BUILD_DIR)/policy.bc"
@@ -64,7 +77,8 @@ nodes-mount:
 	pkg-config --exists fuse3 json-c
 	$(MIRROR_CC) $(shell pkg-config --cflags json-c) fuse/nodes.c $(LDFLAGS) $(FUSE_LIBS) $(shell pkg-config --libs json-c) -o "$(BUILD_DIR)/nerfs-nodes-mount"
 
-install: mirror workspace-mount nodes-mount workspace-lib scope-lib nodes-lib audit-lib origin-lib access-lib
+install: projection-mount mirror workspace-mount nodes-mount workspace-lib scope-lib nodes-lib audit-lib origin-lib access-lib
+	install -Dm755 "$(BUILD_DIR)/nerfs-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-workspace-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-workspace-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-nodes-mount" "$(DESTDIR)$(PREFIX)/bin/nerfs-nodes-mount"
 	install -Dm755 "$(BUILD_DIR)/nerfs-mirror" "$(DESTDIR)$(PREFIX)/bin/nerfs-mirror"
