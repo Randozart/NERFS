@@ -139,3 +139,28 @@ filesystem VM covers lease withdrawal, native mounts, nested history,
 and Vim. The full broker VM separately reproduced readiness and replay
 timeouts after the harness changes. NERFS #5 and #6 still track those
 failures. All six GitHub records are open.
+
+## 2026-12-21 12:44 CET
+
+Reconciled NERFS #1–#8 against the current tree and verification results.
+
+- NERFS #1 and #2: the live mirror rejects new directory opens and rechecks
+  non-root metadata after the first lease check. Callback tests cover injected
+  expiry/withdrawal and the mounted expiry/revoke smokes exercise the same
+  paths through Linux.
+- NERFS #3 and #4: the writable node mount reports an owner-writable `0700`
+  root, and the C proposal builder emits mutually exclusive fields for rename,
+  truncate and payload kinds. The full QEMU guest passed mounted create, write,
+  rename, unlink and direct RPC checks.
+- NERFS #5 and #6: the guest harness uses bounded 60-second broker readiness
+  and 45-second replay waits with process-state diagnostics, and the complete
+  guest passed both readiness and replay rejection for UID 1 and UID 2.
+- NERFS #7: the selector wakeup fix passed, and the full run exposed a second
+  SIGINT finalization race. `workspace_broker.main` now sets SIGINT to ignored
+  when it exits normally. The 40-iteration delayed-signal stress run and the
+  full guest repeated-interrupt check passed.
+- NERFS #8: fixed in `a4456bb`; native descriptor close commits staged bytes
+  and the mounted regression covers plain `cp`, duplicate close, stale close
+  and readback.
+
+These results resolve NERFS #1–#8 on the verified source state.

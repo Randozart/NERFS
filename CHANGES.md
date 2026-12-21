@@ -284,3 +284,25 @@ The focused VM run at `8a61a11` exercised a subtree move with an open
 writer, a nested Vim save, unmount and remount, and native snapshot,
 merge, and restore through the CLI. The full broker VM still has open
 timing reports. [Filesystem usage](fuse/README.md#configurable-read-only-projections)
+
+## 2026-12-21 12:44 CET
+
+Made native graph descriptor close publish staged bytes through the same
+transaction path as `fsync` (NERFS #8), while keeping stale-writer and
+single-commit checks. The mounted regression now covers plain `cp`, duplicate
+descriptors, close-only stale rejection, and readback.
+
+Reconciled the remaining open issue reports against the current tree. The
+callback and staged mount checks cover live directory opens and metadata
+rechecks after expiry or withdrawal (#1 and #2). The full QEMU guest covers
+writable node-mount creation, rename and unlink with the corrected RPC packet
+shape (#3 and #4), broker readiness and replay rejection (#5 and #6), and
+cooperative shutdown (#7).
+
+The full guest run exposed one additional shutdown race in #7: a second SIGINT
+arriving during Python finalization could terminate a cleanly stopped broker
+by signal. `workspace_broker.main` now ignores SIGINT after the main loop
+returns, and `test_broker_startup.py` retains the normal-shutdown invariant.
+Verification passed 227 unit tests, the C callback tests, all five staged
+FUSE modes including expiry and revocation, a 40-iteration delayed-SIGINT
+stress run, and the complete staged QEMU guest.

@@ -6,6 +6,7 @@ import signal
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import workspace_broker
@@ -23,6 +24,23 @@ class BrokerStartupTests(unittest.TestCase):
             self.assertTrue(selector.select(timeout=1))
             self.assertFalse(workspace_broker.process_ready(selector, None))
         self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
+    def test_normal_shutdown_ignores_late_interrupt(self):
+        """A delayed duplicate SIGINT cannot terminate finalization."""
+        previous = signal.getsignal(signal.SIGINT)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            root.chmod(0o711)
+            args = SimpleNamespace(directory=root, operator=False, client_uid=1)
+            try:
+                with (
+                    patch.object(workspace_broker, "broker_arguments", return_value=args),
+                    patch.object(workspace_broker, "launch_broker"),
+                ):
+                    workspace_broker.main()
+                self.assertIs(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+            finally:
+                signal.signal(signal.SIGINT, previous)
 
     def test_initialization_failure_precedes_listener_creation(self):
         """A failure constructing the broker leaves neither socket visible."""

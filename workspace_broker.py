@@ -1164,8 +1164,10 @@ def main():
         else:
             launch_broker(args, directory)
     except (EOFError, KeyboardInterrupt):
-        # A second interrupt during interpreter shutdown must not turn a
-        # clean stop into a failed process exit.
+        pass
+    finally:
+        # A duplicate interrupt during shutdown must not turn a clean stop
+        # into a signal-terminated process exit.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
