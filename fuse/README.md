@@ -325,14 +325,16 @@ file to the native object named `report`. The same manifest can include
 synthetic files and portals. An alias declared as a portal to
 `/hall/report.txt` resolves to the same projected inode.
 
-Each open gets a private snapshot. A successful `fsync` publishes that
-handle's changes to the chosen database. Fresh opens through either path
+Each open gets a private snapshot. A successful close or `fsync` publishes
+that handle's changes to the chosen database. Repeated descriptor closes
+without new writes do not commit again. Fresh opens through either path
 see the committed bytes. An intervening write, delete, or rename causes
 a stale handle's commit to fail with `ESTALE`. Commit rules match the
 native object name. Manifest entries are fixed at mount time.
 The native file size limit is 4096 bytes. Append mode and synchronous-open
-flags are unsupported. Use a file opened for writing and call `fsync`
-explicitly. A dirty close reports an error and discards uncommitted bytes.
+flags are unsupported. Ordinary copy tools can create and close files
+without an explicit `fsync`; the commit returns an error if it cannot
+publish.
 
 Add `["/work", "native-dir", ""]` to expose a mutable tree in the
 graph. Existing flat native files appear at its root. Create nested
@@ -346,14 +348,14 @@ destination. The rename commits as one transaction and can emit one rename
 event. A handle opened before replacement keeps its original bytes and
 receives `ESTALE` if it attempts to commit. A handle to the moved source
 can continue to write at its new location as long as its content version
-still matches. Use Vim with `fsync` enabled
-and `backupcopy=no` for the tested backup-and-save workflow.
+still matches. Use Vim with `backupcopy=no` for the tested
+backup-and-save workflow.
 
 Directory listings are pinned for each open directory stream. The
-standalone mount still requires `fsync` for file bytes. The namespace
-operations are durable when they return. Commit rules can match relative
-tree paths such as `project/note`. Kinds `7` and `8` select directory
-creation and removal. Fork, export, history, merge, and restore retain
+standalone mount publishes file bytes on successful close or `fsync`.
+The namespace operations are durable when they return. Commit rules can
+match relative tree paths such as `project/note`. Kinds `7` and `8`
+select directory creation and removal. Fork, export, history, merge, and restore retain
 nested and empty directories. Merge rejects conflicting file or
 directory changes, including a directory removal that would orphan a
 file added by the other side. Restore retains the prior tree under the

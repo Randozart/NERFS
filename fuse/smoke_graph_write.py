@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Verify graph aliases, native fsync and branch isolation in a Linux guest."""
+"""Verify graph aliases, close/sync commits and branch isolation in a Linux guest."""
 
 import errno
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 from workspace_nodes import (
@@ -59,6 +61,7 @@ def main():
     ]
     check_editor_save(Path("/mnt-graph"))
     check_tree_move(Path("/mnt-graph/work"))
+    check_close_commit(Path("/mnt-graph/work"))
 
 
 def check_editor_save(mount):
@@ -128,6 +131,48 @@ def check_tree_move(work):
         os.fsync(writer.fileno())
     assert not project.exists()
     assert (renamed / "note").read_bytes() == b"tree!!"
+
+
+def check_close_commit(work):
+    """Publish plain copies and avoid double commits from duplicate descriptors."""
+    payload = b"copied without fsync\n"
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "source"
+        source.write_bytes(payload)
+        copied = work / "copied"
+        subprocess.run(["cp", "--", source, copied], check=True)
+    assert copied.read_bytes() == payload
+
+    duplicate = work / "duplicate"
+    before = Views("/branch.sqlite").commit_events()
+    descriptor = os.open(duplicate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    repeated = os.dup(descriptor)
+    try:
+        os.write(descriptor, b"duplicate close\n")
+        os.close(descriptor)
+        os.fsync(repeated)
+    finally:
+        os.close(repeated)
+    assert duplicate.read_bytes() == b"duplicate close\n"
+    after = Views("/branch.sqlite").commit_events()
+    assert len(after) == len(before) + 2
+    assert [row[2] for row in after[len(before):]] == [CREATE, REPLACE]
+
+    conflict = work / "conflict"
+    with conflict.open("xb", buffering=0) as writer:
+        writer.write(b"base!")
+    stale = os.open(conflict, os.O_RDWR)
+    newer = os.open(conflict, os.O_RDWR)
+    os.pwrite(newer, b"newer", 0)
+    os.close(newer)
+    os.pwrite(stale, b"stale", 0)
+    try:
+        os.close(stale)
+    except OSError as error:
+        assert error.errno == errno.ESTALE
+    else:
+        raise AssertionError("stale close succeeded")
+    assert conflict.read_bytes() == b"newer"
 
 
 if __name__ == "__main__":

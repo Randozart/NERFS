@@ -509,11 +509,8 @@ static int truncate_file(const char *path, off_t size, struct fuse_file_info *fi
     return 0;
 }
 
-// A successful sync advances the handle; a failed commit requires reopening.
-static int sync_file(const char *path, int datasync, struct fuse_file_info *fi) {
-    (void)path;
-    (void)datasync;
-    struct native_handle *handle = native_of(fi);
+// Publish staged bytes and advance the handle; a failed commit requires reopening.
+static int commit_file(struct native_handle *handle) {
     if (!handle) return 0;
     if (handle->dirty && !handle->failed) {
         handle->failed = native_commit(handle);
@@ -522,12 +519,17 @@ static int sync_file(const char *path, int datasync, struct fuse_file_info *fi) 
     return handle->failed;
 }
 
-// Closing an uncommitted handle reports failure and discards its buffer.
+// An explicit sync reports any pending commit error.
+static int sync_file(const char *path, int datasync, struct fuse_file_info *fi) {
+    (void)path;
+    (void)datasync;
+    return commit_file(native_of(fi));
+}
+
+// Closing a descriptor publishes staged bytes so ordinary file tools can copy files.
 static int flush_file(const char *path, struct fuse_file_info *fi) {
     (void)path;
-    struct native_handle *handle = native_of(fi);
-    if (!handle) return 0;
-    return handle->failed ? handle->failed : handle->dirty ? -EIO : 0;
+    return commit_file(native_of(fi));
 }
 
 // Free any staged bytes on last close.
