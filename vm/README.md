@@ -1,5 +1,36 @@
 # Isolated VM smoke test
 
+## Quick VM test
+
+Run the current checkout with one command from any directory:
+
+```sh
+sh vm/quick-test.sh
+```
+
+The wrapper builds and stages NERFS into a temporary `DESTDIR` under
+`/scratch/briev-builds` when available, otherwise `$TMPDIR`. It finds the
+running kernel under `/usr/lib/modules/$(uname -r)/vmlinuz`, boots the isolated
+QEMU guest, and removes the staging directory when done. The default focused
+mode checks the leased fixtures, graph projections, native writes, portals,
+remount and close-commit behavior. Runtime depends on host CPU and TCG speed.
+
+Use `--full` for the complete broker, node-mount, origin and scoped-shutdown
+checks. Add `--editor` to include Vim, `--benchmark` to include the mounted
+benchmark, or pass a kernel path directly.
+
+```sh
+sh vm/quick-test.sh --full
+sh vm/quick-test.sh --editor
+sh vm/quick-test.sh --kernel /path/to/vmlinuz
+```
+
+Set `NERFS_VM_KERNEL` instead of passing a kernel. `BUILD_DIR` and the other
+`NERFS_VM_*` environment variables are passed through to the underlying build
+and smoke script.
+
+## Direct harness invocation
+
 Run this from the checkout on x86-64 Linux. The guest boots a caller-supplied
 bzImage and a temporary initramfs containing the staged adapter, host runtime
 libraries and a small set of utilities. QEMU uses software emulation and has

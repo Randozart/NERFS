@@ -306,3 +306,12 @@ returns, and `test_broker_startup.py` retains the normal-shutdown invariant.
 Verification passed 227 unit tests, the C callback tests, all five staged
 FUSE modes including expiry and revocation, a 40-iteration delayed-SIGINT
 stress run, and the complete staged QEMU guest.
+
+## 2026-12-22 09:33 CET
+
+Added `vm/quick-test.sh` as a one-command wrapper for the isolated guest. It
+builds and stages the current checkout, discovers the running kernel, supports
+focused, full, Vim and benchmark modes, and cleans up its temporary staging
+directory. Staging and the guest initramfs work directory use
+`/scratch/briev-builds` when available, falling back to `$TMPDIR` otherwise.
+The focused guest run printed `NERFS_VM_PASSED`.
