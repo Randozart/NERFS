@@ -217,6 +217,12 @@ systems design.
 
 ## Try the filesystem
 
+In this Linux VM capture, two NERFS mounts show different contents at
+`hall/report`. A portal gives the same inode another path, and a file read
+emits a configured event.
+
+![Terminal output showing two NERFS views, a shared inode through a portal, and a read event](docs/images/nerfs-terminal-demo.png)
+
 Build and stage the current checkout:
 
 ```sh
